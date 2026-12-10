@@ -45,6 +45,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 Name: "openwith"; Description: "Add 'Open with PatchStation2' for .iso, .chd and .cue files"; GroupDescription: "File types:"; Flags: unchecked
+Name: "patches"; Description: "Download PCSX2's patch collection (about 2 MB, from GitHub)"; GroupDescription: "Patches:"; Flags: unchecked
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -63,8 +64,30 @@ Root: HKA; Subkey: "Software\Classes\.chd\OpenWithProgids"; ValueType: none; Val
 Root: HKA; Subkey: "Software\Classes\.cue\OpenWithProgids"; ValueType: none; ValueName: "PatchStation2.Game"; Flags: uninsdeletevalue; Tasks: openwith
 
 [UninstallDelete]
-; The downloaded patch collection.
+; The downloaded patch collection, and the saved settings.
 Type: filesandordirs; Name: "{localappdata}\PatchStation2\Cache"
+Type: filesandordirs; Name: "{userappdata}\PatchStation2"
+
+[Code]
+// Saves the answer to the "patches" task, ticked or not, so the app doesn't ask again.
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Dir, Value: String;
+begin
+  if CurStep = ssPostInstall then
+  begin
+    Dir := ExpandConstant('{userappdata}\PatchStation2');
+    ForceDirectories(Dir);
+    if WizardIsTaskSelected('patches') then
+      Value := 'true'
+    else
+      Value := 'false';
+    SaveStringToFile(Dir + '\settings.json', '{"download_patches": ' + Value + '}' + #13#10, False);
+  end;
+end;
 
 [Run]
+; Runs during the install. Inno Setup ignores the exit code of a [Run] program unless the
+; script reads ResultCode, so a failed download never fails the install.
+Filename: "{app}\patchstation2.exe"; Parameters: "update-patches"; StatusMsg: "Downloading PCSX2's patch collection..."; Flags: runhidden waituntilterminated; Tasks: patches
 Filename: "{app}\patchstation2-gui.exe"; Description: "{cm:LaunchProgram,PatchStation2}"; Flags: nowait postinstall skipifsilent unchecked

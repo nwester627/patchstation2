@@ -35,8 +35,9 @@ See <https://github.com/pyinstaller/pyinstaller/blob/develop/COPYING.txt>.
 
 ## PCSX2's patch collection (not included)
 
-PatchStation2 does not include any patches. When you ask for them, your own copy downloads the
-community patch collection from <https://github.com/PCSX2/pcsx2_patches>. Credit goes to the
+PatchStation2 does not include any patches. Only if you turn it on (in the installer, the app, or
+with `patchstation2 settings --download-patches on`), your own copy downloads the community patch
+collection from <https://github.com/PCSX2/pcsx2_patches>. Credit goes to the
 authors of those patches, whose names are shown next to each patch. The collection has its own
 license; see that project.
 

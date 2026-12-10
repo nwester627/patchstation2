@@ -6,7 +6,7 @@ Bake PCSX2 `.pnach` patches (widescreen, 60 fps, no-blur…) directly into your 
 
 ## Install
 
-**Windows:** download the installer (`PatchStation2-<version>-windows-x64-setup.exe`) or the portable zip (`...-portable.zip`, unzip anywhere) from the Releases page. The installer needs no administrator rights and can optionally add "Open with PatchStation2" for `.iso`, `.chd` and `.cue` files. `.chd` support is built in. The downloads are not code-signed, so Windows SmartScreen may warn you: choose **More info**, then **Run anyway**. To check a download, compare its hash with `SHA256SUMS.txt` from the same release:
+**Windows:** download the installer (`PatchStation2-<version>-windows-x64-setup.exe`) or the portable zip (`...-portable.zip`, unzip anywhere) from the Releases page. The installer needs no administrator rights and can optionally add "Open with PatchStation2" for `.iso`, `.chd` and `.cue` files, and can download PCSX2's patch collection (unticked by default). `.chd` support is built in. The downloads are not code-signed, so Windows SmartScreen may warn you: choose **More info**, then **Run anyway**. To check a download, compare its hash with `SHA256SUMS.txt` from the same release:
 
 ```
 Get-FileHash .\PatchStation2-0.1.0-windows-x64-setup.exe -Algorithm SHA256
@@ -28,7 +28,7 @@ pip install ".[gui]"
 patchstation2-gui
 ```
 
-Drop a game on the window (or use File > Open game…). It shows the game's title, serial and ID code, and lists its patches with a plain answer to "Can it be built in?" and the reason. Tick the patches you want, then press **Show changes** to preview every change, or **Bake** to save a patched copy next to the game (or replace it, keeping the original). The patch lookup works the same way as on the command line, described below.
+Drop a game on the window (or use File > Open game…). It shows the game's title, serial and ID code, and lists its patches with a plain answer to "Can it be built in?" and the reason. Tick the patches you want, then press **Show changes** to preview every change, or **Bake** to save a patched copy next to the game (or replace it, keeping the original). The patch lookup works the same way as on the command line, described below. The first time you open a game, the app asks whether it may download PCSX2's patch collection; if you say no, you can load your own `.pnach` file.
 
 ## Command line
 
@@ -47,16 +47,29 @@ patchstation2 bake  "Game.iso" --all
 - **list** shows every patch for the game, marked `[built in]` (can be stored on the disc), `[partly]`, or `[runtime only]` (only works while an emulator applies it), with the reason in plain words.
 - **bake** writes `Game (patched).iso` next to the original. The original is never changed. `--replace` swaps the patched disc in and keeps the original as `Game (original).iso`. `--dry-run` lists every address with its old and new value and writes nothing. `--all` picks every patch that can be fully built in.
 - **update-patches** downloads the latest patch collection now.
+- **settings** shows your settings and where they're saved. `--download-patches on|off` changes whether the patch collection may be downloaded (off until you turn it on).
 
 ### Where patches come from
 
-By default, patches come from [PCSX2's patch collection](https://github.com/PCSX2/pcsx2_patches), made by the PCSX2 community. Each patch's author is shown next to it. PatchStation2 doesn't include these patches: the first time you look a game up, it downloads the whole collection (about 2 MB) from GitHub. Downloading everything, instead of one file per game, means GitHub never learns which games you have. The copy is saved in your cache folder and refreshed at most once a week; if the refresh fails, the saved copy is used.
+Patches can come from [PCSX2's patch collection](https://github.com/PCSX2/pcsx2_patches), made by the PCSX2 community. Each patch's author is shown next to it. PatchStation2 doesn't include these patches, and **it downloads nothing until you turn that on**. You can turn it on in any of three ways: tick the checkbox in the Windows installer, answer **Download** the first time the app asks, or run `patchstation2 settings --download-patches on`.
+
+Once it's on, PatchStation2 downloads the whole collection (about 2 MB) from GitHub the first time you look a game up. Downloading everything, instead of one file per game, means GitHub never learns which games you have. The copy is saved in your cache folder and refreshed at most once a week; if the refresh fails, the saved copy is used. While it's off, only a copy you already have is used, and you can always use your own `.pnach` file instead.
 
 - `--offline` only uses the saved copy and never connects.
-- `--update-patches` downloads a fresh copy first.
+- `--update-patches` downloads a fresh copy first, for that run only (it doesn't change your setting).
 - `--pnach FILE` uses your own patch file instead, with no download.
 
-The cache folder is `%LOCALAPPDATA%\PatchStation2\Cache` on Windows, `~/Library/Caches/PatchStation2` on macOS and `~/.cache/patchstation2` on Linux (or set `PATCHSTATION2_CACHE`). Nothing else is ever sent anywhere.
+In the app, the **Settings** menu has the same switch ("Download PCSX2's patch collection") and an **Update patch collection now** command.
+
+The settings command shows or changes the setting:
+
+```
+patchstation2 settings
+patchstation2 settings --download-patches on
+patchstation2 settings --download-patches off
+```
+
+Settings are saved in `settings.json` in `%APPDATA%\PatchStation2` on Windows, `~/Library/Application Support/PatchStation2` on macOS and `~/.config/patchstation2` on Linux (or set `PATCHSTATION2_CONFIG`). The cache folder is `%LOCALAPPDATA%\PatchStation2\Cache` on Windows, `~/Library/Caches/PatchStation2` on macOS and `~/.cache/patchstation2` on Linux (or set `PATCHSTATION2_CACHE`). Nothing else is ever sent anywhere.
 
 Safety checks:
 

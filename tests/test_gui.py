@@ -18,6 +18,7 @@ from patchstation2.core.cancel import STOPPED, CancelToken
 from patchstation2.core.crc import elf_crc
 from patchstation2.core.engine import GameSession, Plan
 from patchstation2.core.patchdb import COLLECTION_NAME
+from patchstation2.core.settings import Settings, load_settings, save_settings
 from patchstation2.gui.main_window import MainWindow
 from tests import synth
 from tests.test_engine import CRC, ELF, PNACH, read_elf
@@ -52,11 +53,13 @@ class GuiTests(unittest.TestCase):
             os.environ,
             {
                 "PATCHSTATION2_CACHE": str(self.dir / "cache"),
+                "PATCHSTATION2_CONFIG": str(self.dir / "config"),
                 "PATCHSTATION2_PATCHES_URL": zip_path.as_uri(),
             },
         )
         env.start()
         self.addCleanup(env.stop)
+        save_settings(Settings(download_patches=True))
 
         self.window = MainWindow()
         self.addCleanup(self.window.close)
@@ -90,6 +93,61 @@ class GuiTests(unittest.TestCase):
                 item.setCheckState(0, Qt.CheckState.Checked)
                 return
         raise AssertionError(name)
+
+    # --- the download setting ---
+
+    def cache_file(self) -> Path:
+        return self.dir / "cache" / "pcsx2_patches.zip"
+
+    def test_first_run_yes_saves_true_and_downloads(self) -> None:
+        save_settings(Settings())
+        self.confirm_answer = True
+        self.open()
+        self.assertEqual(len(self.confirmed), 1)
+        title, text, accept = self.confirmed[0]
+        self.assertEqual((title, accept), ("Download patches?", "Download"))
+        self.assertIn("about 2 MB", text)
+        self.assertIs(load_settings().download_patches, True)
+        self.assertTrue(self.cache_file().exists())
+        self.assertEqual(self.window.serial_label.text(), "SLUS-12345")
+        self.assertTrue(self.window.tree.topLevelItemCount() > 0)
+        self.open()  # asked only once
+        self.assertEqual(len(self.confirmed), 1)
+
+    def test_first_run_no_saves_false_and_downloads_nothing(self) -> None:
+        save_settings(Settings())
+        self.confirm_answer = False
+        self.open()
+        self.assertEqual(len(self.confirmed), 1)
+        self.assertIs(load_settings().download_patches, False)
+        self.assertFalse(self.cache_file().exists())
+        w = self.window
+        self.assertEqual(self.warned, [])  # an empty state, not an error dialog
+        self.assertEqual(w.tree.topLevelItemCount(), 0)
+        self.assertIn("turned off", w.message_label.text())
+        self.assertIn(".pnach", w.message_label.text())
+        self.assertFalse(w.download_action.isChecked())
+        self.assertFalse(w.update_action.isEnabled())
+        self.open()
+        self.assertEqual(len(self.confirmed), 1)
+
+    def test_menu_toggle_saves_the_setting(self) -> None:
+        w = self.window
+        self.assertTrue(w.download_action.isChecked())
+        self.assertTrue(w.update_action.isEnabled())
+        w.download_action.trigger()
+        self.assertIs(load_settings().download_patches, False)
+        self.assertFalse(w.update_action.isEnabled())
+        w.download_action.trigger()
+        self.assertIs(load_settings().download_patches, True)
+        self.assertTrue(w.update_action.isEnabled())
+        self.assertEqual(self.confirmed, [])
+
+    def test_update_now_downloads_in_a_worker(self) -> None:
+        self.window.update_action.trigger()
+        settle(self.window)
+        self.assertTrue(self.cache_file().exists())
+        self.assertEqual(self.informed[-1][0], "Patches updated")
 
     # --- opening ---
 

@@ -61,6 +61,7 @@ from ..core.engine import (
 from ..core.errors import Cancelled, PatchDbError, PatchStationError, VersionMismatch
 from ..core.patchdb import COLLECTION_NAME, PatchDatabase, not_found_message
 from ..core.pnach import PnachFile, load_pnach
+from ..core.settings import Settings, load_settings, save_settings
 from .details import error_details
 from .worker import Job, Worker
 
@@ -206,6 +207,7 @@ class MainWindow(QMainWindow):
             Callable[[object], None], Callable[[BaseException], None] | None
         ] = (lambda _result: None, None)
 
+        self._settings = load_settings()
         self._build_menus()
         self._build_ui()
         self._build_status_bar()
@@ -227,6 +229,16 @@ class MainWindow(QMainWindow):
         file_menu.addAction(self.pnach_action)
         file_menu.addSeparator()
         file_menu.addAction(quit_action)
+
+        settings_menu = self.menuBar().addMenu("&Settings")
+        self.download_action = QAction(f"&Download {COLLECTION_NAME}", self)
+        self.download_action.setCheckable(True)
+        self.download_action.setChecked(self._settings.download_patches is True)
+        self.download_action.triggered.connect(self.download_toggled)
+        self.update_action = QAction("&Update patch collection now", self)
+        self.update_action.triggered.connect(self.update_collection)
+        settings_menu.addAction(self.download_action)
+        settings_menu.addAction(self.update_action)
 
         help_menu = self.menuBar().addMenu("&Help")
         about_action = QAction("&About PatchStation2", self)
@@ -559,12 +571,13 @@ class MainWindow(QMainWindow):
             return
         self._close_session()
         own = self._own_pnach
+        allow_download = own is None and self._download_allowed()
         token = CancelToken()
 
         def job(progress: Progress) -> object:
             session = GameSession(path, progress=progress, cancel=token)
             try:
-                result = self._look_up(session, own, progress)
+                result = self._look_up(session, own, allow_download, progress)
             except BaseException:
                 session.close()
                 raise
@@ -581,16 +594,66 @@ class MainWindow(QMainWindow):
             on_cancelled=lambda: self.stack.setCurrentIndex(0),
         )
 
+    def _download_allowed(self) -> bool:
+        """Whether PCSX2's patch collection may be downloaded; asks once if never asked."""
+        self._settings = load_settings()
+        if self._settings.download_patches is None:
+            answer = self.confirm(
+                "Download patches?",
+                f"PatchStation2 can download {COLLECTION_NAME} (about 2 MB, from GitHub) and "
+                "check for updates once a week. Nothing else is sent.\n\n"
+                "If you say no, you can still load your own .pnach file. You can change this "
+                "any time in the Settings menu.",
+                "Download",
+                "Don't download",
+            )
+            self._save_download_setting(answer)
+        return self._settings.download_patches is True
+
+    def _save_download_setting(self, value: bool) -> None:
+        """Remember the answer for this run, and save it if possible."""
+        self._settings = Settings(download_patches=value)
+        self.download_action.setChecked(value)
+        try:
+            save_settings(self._settings)
+        except PatchStationError as exc:
+            self.warn("Couldn't save the setting", str(exc))
+        self._refresh()
+
+    def download_toggled(self, checked: bool) -> None:
+        self._save_download_setting(checked)
+
+    def update_collection(self) -> None:
+        if self._busy or self._settings.download_patches is not True:
+            return
+
+        def job(progress: Progress) -> object:
+            db = PatchDatabase()
+            db.update(progress)
+            return db.describe_age()
+
+        def done(result: object) -> None:
+            self.inform(
+                "Patches updated",
+                f"{COLLECTION_NAME} is up to date ({result}). "
+                "Open your game again to see its patches.",
+            )
+
+        self._start(job, done, message=f"Downloading {COLLECTION_NAME}...")
+
     @staticmethod
     def _look_up(
-        session: GameSession, own: tuple[PnachFile, str] | None, progress: Progress
+        session: GameSession,
+        own: tuple[PnachFile, str] | None,
+        allow_download: bool,
+        progress: Progress,
     ) -> _Opened:
         if own is not None:
             pnach, name = own
             return _Opened(session, session.analyze(pnach), f"Patches from {name}", None, [])
         db = PatchDatabase()
         try:
-            warnings = db.ensure(progress=progress)
+            warnings = db.ensure(allow_download=allow_download, progress=progress)
             found = db.lookup(session.info.serial, session.info.crc)
         except PatchDbError as exc:
             return _Opened(session, None, "No patches loaded", str(exc), [])
@@ -777,6 +840,7 @@ class MainWindow(QMainWindow):
         self.stop_button.setEnabled(not (self._cancel is not None and self._cancel.cancelled))
         self.open_action.setEnabled(not busy)
         self.pnach_action.setEnabled(not busy)
+        self.update_action.setEnabled(not busy and self._settings.download_patches is True)
         self.open_button.setEnabled(not busy)
         self.load_button.setEnabled(not busy and has_game)
         self.tree.setEnabled(not busy)
