@@ -1,0 +1,31 @@
+name: Feature request
+description: Suggest an idea for PatchStation2.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe the problem or the goal, not only the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like PatchStation2 to do?
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: Where do you play?
+      description: Emulator and version, or OPL on real hardware. This helps us understand your setup.
+    validations:
+      required: false
+  - type: checkboxes
+    id: no-game-files
+    attributes:
+      label: No game files
+      options:
+        - label: I have not attached any game files or download links.
+          required: true

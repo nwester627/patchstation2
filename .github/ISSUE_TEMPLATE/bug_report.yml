@@ -1,0 +1,84 @@
+name: Bug report
+description: Something did not work as expected.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. PatchStation2 is not affiliated with Sony Interactive Entertainment or the PCSX2 project.
+        Please do not attach game files (ISO, BIN, CHD, ELF) or links to them.
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: Windows 11, macOS 14, Ubuntu 24.04
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: PatchStation2 version
+      description: Run `patchstation2 --version`, or use "Copy details" in the app.
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: where-played
+    attributes:
+      label: Where do you play the game?
+      description: Emulator and version, or OPL on real hardware.
+      placeholder: PCSX2 2.0.0, ARMSX2, OPL on a real PS2
+    validations:
+      required: true
+  - type: dropdown
+    id: format
+    attributes:
+      label: Disc format
+      options:
+        - ISO
+        - BIN/CUE
+        - CHD
+    validations:
+      required: true
+  - type: input
+    id: serial-crc
+    attributes:
+      label: Game serial and CRC
+      description: Shown by `patchstation2 info GAME` (replace GAME with your file).
+      placeholder: "SLUS-12345, CRC 1234ABCD"
+    validations:
+      required: true
+  - type: input
+    id: patch
+    attributes:
+      label: Which patch?
+      placeholder: Widescreen 16:9
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened?
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect to happen?
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or error text
+      description: In the app, use "Copy details". On the command line, paste the full output.
+      render: text
+    validations:
+      required: false
+  - type: checkboxes
+    id: no-game-files
+    attributes:
+      label: No game files
+      options:
+        - label: I have not attached any game files or download links.
+          required: true
