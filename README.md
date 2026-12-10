@@ -2,7 +2,16 @@
 
 Bake PCSX2 `.pnach` patches (widescreen, 60 fps, no-blur…) directly into your own PS2 disc images, keeping the game's original ID code (CRC) so emulators and patch databases still recognize it.
 
-> Work in progress. The engine, command line and patch lookup (milestones 1 and 2) are done; the app with a window comes next. See [PLAN.md](PLAN.md).
+> Work in progress. The engine, command line, patch lookup and a first version of the app window are done; installers come later. See [PLAN.md](PLAN.md).
+
+## App
+
+```
+pip install ".[gui]"
+patchstation2-gui
+```
+
+Drop a game on the window (or use File > Open game…). It shows the game's title, serial and ID code, and lists its patches with a plain answer to "Can it be built in?" and the reason. Tick the patches you want, then press **Show changes** to preview every change, or **Bake** to save a patched copy next to the game (or replace it, keeping the original). The patch lookup works the same way as on the command line, described below.
 
 ## Command line
 

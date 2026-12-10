@@ -126,7 +126,9 @@ def _pnach_source(args: argparse.Namespace) -> PnachSource:
     def from_collection(info: GameInfo) -> PnachFile:
         found = db.lookup(info.serial, info.crc)
         if found.pnach is None:
-            raise NoPatchesFound(not_found_message(info.serial, info.crc, found))
+            raise NoPatchesFound(
+                not_found_message(info.serial, info.crc, found), cli_hint="Use --pnach FILE."
+            )
         return found.pnach
 
     return from_collection
@@ -321,16 +323,20 @@ _COMMANDS = {
 }
 
 
+def _with_hint(exc: PatchStationError) -> str:
+    return f"{exc} {exc.cli_hint}" if exc.cli_hint else str(exc)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
         return _COMMANDS[args.command](args)
     except (SelectionError, VersionMismatch) as exc:
-        print(f"Not done: {exc}", file=sys.stderr)
+        print(f"Not done: {_with_hint(exc)}", file=sys.stderr)
         return EXIT_REFUSED
     except PatchStationError as exc:
-        print(f"Error: {exc}", file=sys.stderr)
+        print(f"Error: {_with_hint(exc)}", file=sys.stderr)
         return EXIT_ERROR
     except KeyboardInterrupt:
         print("Stopped. Your original game file wasn't changed.", file=sys.stderr)

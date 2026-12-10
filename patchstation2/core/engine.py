@@ -199,7 +199,8 @@ def _make_temp_dir(folder: Path) -> Path:
     except OSError:
         raise OutputError(
             f"PatchStation2 can't write to {folder}. If it's read-only or a cloud-synced "
-            "folder, choose another folder with --output."
+            "folder, choose another folder.",
+            cli_hint="Use --output to pick one.",
         ) from None
 
 
@@ -340,7 +341,7 @@ def make_plan(
     problem = version_problem(info, pnach)
     if problem and not ignore_version:
         raise VersionMismatch(
-            problem + " Use --ignore-version only if you know the patch fits your disc."
+            problem, cli_hint="Use --ignore-version only if you know the patch fits your disc."
         )
     if problem:
         warnings.append(problem)
@@ -357,8 +358,8 @@ def make_plan(
         if report.verdict is Verdict.PARTIAL and not allow_partial:
             raise SelectionError(
                 f"Only part of {report.name!r} can be built in "
-                f"({len(report.built_in_results)} of {len(report.results)} lines). {reasons} "
-                "Use --allow-partial only if you know the patch works without the rest."
+                f"({len(report.built_in_results)} of {len(report.results)} lines). {reasons}",
+                cli_hint="Use --allow-partial only if you know the patch works without the rest.",
             )
 
     original = bytes(elf_data)
@@ -520,12 +521,14 @@ def _targets(path: Path, kind: str, opts: BakeOptions) -> tuple[Path, list[Path]
         finals.append(final.with_suffix(".bin"))
     if not opts.dry_run:
         if not opts.replace and final.resolve() == path.resolve():
-            raise OutputError("That would overwrite the original. Use --replace to do that.")
+            raise OutputError(
+                "That would overwrite the original.", cli_hint="Use --replace to do that."
+            )
         for target in ([backup] if backup else finals):
             if target.exists():
                 raise OutputError(
-                    f"{target.name} already exists. Delete or rename it, "
-                    "or choose another name with --output."
+                    f"{target.name} already exists. Delete or rename it first.",
+                    cli_hint="Or choose another name with --output.",
                 )
     return final, finals, backup
 

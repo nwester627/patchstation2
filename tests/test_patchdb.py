@@ -108,14 +108,26 @@ class PatchDatabaseTests(unittest.TestCase):
         self.assertEqual(len(self.db.entries()), 4)
         self.assertEqual(list((self.dir / "cache").glob("*.part")), [])
 
+    def test_damaged_saved_copy_is_replaced(self) -> None:
+        self.db.ensure()
+        self.db.zip_path.write_bytes(b"damaged on disk")
+        self.db._entries = None
+        with self.assertRaisesRegex(PatchDbError, "downloaded again"):
+            self.db.entries()
+        self.assertFalse(self.db.available)
+        self.assertEqual(self.db.ensure(), [])  # downloads a fresh copy
+        self.assertEqual(len(self.db.entries()), 4)
+
     def test_no_copy_and_no_connection(self) -> None:
         self.zip.unlink()
-        with self.assertRaisesRegex(PatchDbError, "--pnach"):
+        with self.assertRaisesRegex(PatchDbError, "internet") as caught:
             self.db.ensure()
+        self.assertIn("--pnach", caught.exception.cli_hint or "")
 
     def test_offline(self) -> None:
-        with self.assertRaisesRegex(PatchDbError, "--offline"):
+        with self.assertRaises(PatchDbError) as caught:
             self.db.ensure(offline=True)
+        self.assertIn("--offline", caught.exception.cli_hint or "")
         self.db.ensure()
         self.zip.unlink()
         self.clock.now += timedelta(days=30)

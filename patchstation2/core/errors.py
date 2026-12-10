@@ -8,7 +8,15 @@ from __future__ import annotations
 
 
 class PatchStationError(Exception):
-    """Base class for every error the engine reports to the user."""
+    """Base class for every error the engine reports to the user.
+
+    The message suits any front end. ``cli_hint`` optionally adds what to type
+    on the command line (a flag to use); the window never shows it.
+    """
+
+    def __init__(self, message: str, *, cli_hint: str | None = None) -> None:
+        super().__init__(message)
+        self.cli_hint = cli_hint
 
 
 class NotPS2Image(PatchStationError):
