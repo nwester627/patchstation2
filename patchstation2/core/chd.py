@@ -2,8 +2,9 @@
 
 chdman is a separate program (GPL-2.0), run as a subprocess and never linked
 into PatchStation2. It is looked up in this order: an explicit path, the
-``PATCHSTATION2_CHDMAN`` environment variable, a copy bundled next to the
-package (``patchstation2/bin``), then the system PATH.
+``PATCHSTATION2_CHDMAN`` environment variable, a copy shipped with
+PatchStation2 (beside the installed program, or in ``patchstation2/bin``),
+then the system PATH.
 """
 
 from __future__ import annotations
@@ -56,6 +57,15 @@ def chd_logical_size(path: Path) -> int | None:
     return None
 
 
+def _bundled_locations(exe: str) -> list[Path]:
+    """Where a copy shipped with PatchStation2 lives: beside the installed program
+    (``chdman/`` next to the .exe) or inside the package (``patchstation2/bin``)."""
+    places = [Path(__file__).resolve().parent.parent / "bin" / exe]
+    if getattr(sys, "frozen", False):
+        places.insert(0, Path(sys.executable).resolve().parent / "chdman" / exe)
+    return places
+
+
 def find_chdman(explicit: Sequence[str] | str | None = None) -> list[str]:
     """Return the command (argv prefix) that runs chdman."""
     if explicit:
@@ -68,9 +78,9 @@ def find_chdman(explicit: Sequence[str] | str | None = None) -> list[str]:
     if env:
         return find_chdman(env)
     exe = "chdman.exe" if sys.platform == "win32" else "chdman"
-    bundled = Path(__file__).resolve().parent.parent / "bin" / exe
-    if bundled.is_file():
-        return [str(bundled)]
+    for bundled in _bundled_locations(exe):
+        if bundled.is_file():
+            return [str(bundled)]
     found = shutil.which("chdman")
     if found:
         return [found]
