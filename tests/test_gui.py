@@ -393,3 +393,13 @@ class SelfTestTests(unittest.TestCase):
 
         with mock.patch.dict(os.environ, {"PATCHSTATION2_SELF_TEST": "1"}):
             self.assertEqual(app.main([]), 0)
+
+    def test_window_icon_has_every_drawn_size(self) -> None:
+        from patchstation2.gui import app
+        from patchstation2.gui.icon import ICON_SIZES
+
+        with mock.patch.dict(os.environ, {"PATCHSTATION2_SELF_TEST": "1"}):
+            app.main([])
+        icon = QApplication.windowIcon()
+        self.assertFalse(icon.isNull())
+        self.assertEqual(sorted(s.width() for s in icon.availableSizes()), list(ICON_SIZES))

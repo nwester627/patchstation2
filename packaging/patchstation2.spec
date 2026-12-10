@@ -59,13 +59,17 @@ UNUSED_QT = [
 ]
 EXCLUDES = UNUSED_QT + ["tkinter", "unittest", "pydoc", "test"]
 
+ICON = os.path.join(ROOT, "assets", "icon.ico")  # made by packaging/make_icon.py
+# The window loads its title-bar and taskbar icon from these PNGs.
+WINDOW_ICONS = [(os.path.join(ROOT, "patchstation2", "gui", "icons"), "patchstation2/gui/icons")]
 
-def _analysis(script):
+
+def _analysis(script, datas=()):
     return Analysis(  # noqa: F821
         [os.path.join(ENTRY, script)],
         pathex=[ROOT],
         binaries=[],
-        datas=[],
+        datas=list(datas),
         hiddenimports=[],
         excludes=EXCLUDES,
         noarchive=False,
@@ -73,7 +77,7 @@ def _analysis(script):
 
 
 cli = _analysis("cli_entry.py")
-gui = _analysis("gui_entry.py")
+gui = _analysis("gui_entry.py", datas=WINDOW_ICONS)
 
 cli_exe = EXE(  # noqa: F821
     PYZ(cli.pure),  # noqa: F821
@@ -82,7 +86,7 @@ cli_exe = EXE(  # noqa: F821
     exclude_binaries=True,
     name="patchstation2",
     console=True,
-    icon=None,  # no icon file on purpose
+    icon=ICON,
 )
 gui_exe = EXE(  # noqa: F821
     PYZ(gui.pure),  # noqa: F821
@@ -91,7 +95,7 @@ gui_exe = EXE(  # noqa: F821
     exclude_binaries=True,
     name="patchstation2-gui",
     console=False,
-    icon=None,
+    icon=ICON,
 )
 
 COLLECT(  # noqa: F821

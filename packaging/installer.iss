@@ -33,6 +33,7 @@ LicenseFile={#RepoDir}\LICENSE
 OutputDir={#OutputDir}
 OutputBaseFilename={#OutputBase}
 UninstallDisplayIcon={app}\patchstation2-gui.exe
+SetupIconFile={#RepoDir}\assets\icon.ico
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
