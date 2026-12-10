@@ -87,10 +87,13 @@ def pick_wanted(paths: list[str]) -> tuple[str, list[str]]:
     chdman = [p for p in paths if PurePosixPath(p).name.lower() == "chdman.exe"]
     if not chdman:
         raise SystemExit("chdman.exe was not found in the MAME archive.")
+    # Only top-level files: MAME's own license (COPYING), not the many LICENSE files that
+    # belong to artwork, shaders and plugins in subfolders and don't cover chdman.
     licenses = [
         p
         for p in paths
-        if PurePosixPath(p).name.lower().startswith(LICENSE_PREFIXES)
+        if len(PurePosixPath(p.replace("\\", "/")).parts) == 1
+        and PurePosixPath(p).name.lower().startswith(LICENSE_PREFIXES)
         and PurePosixPath(p).suffix.lower() in ("", ".txt", ".md")
     ]
     if not licenses:
