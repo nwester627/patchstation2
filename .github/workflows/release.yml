@@ -1,0 +1,107 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "packaging/**"
+      - ".github/workflows/release.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install
+        run: python -m pip install ".[gui,release]"
+      - name: Fetch chdman (MAME)
+        run: python packaging/fetch_chdman.py ${{ runner.temp }}/chdman --7z 7z
+      - name: Build, smoke test, package
+        run: python packaging/build_windows.py --chdman-dir ${{ runner.temp }}/chdman --smoke-test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/release/*
+          if-no-files-found: error
+
+  python-package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Build sdist and wheel
+        run: |
+          python -m pip install build
+          python -m build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, python-package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Collect files and checksums
+        run: |
+          mkdir release
+          cp artifacts/windows/* release/
+          cp artifacts/python/* release/
+          cd release
+          rm -f SHA256SUMS.txt
+          sha256sum -b -- * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Write release notes
+        run: |
+          cat > notes.md <<'EOF'
+          ## Downloads
+
+          - `PatchStation2-*-windows-x64-setup.exe`: installer for Windows (no administrator rights needed).
+          - `PatchStation2-*-windows-x64-portable.zip`: unzip anywhere and run `patchstation2-gui.exe`.
+          - `.whl` and `.tar.gz`: Python packages, for `pipx install "<wheel file>[gui]"`.
+
+          ## Before you run it
+
+          The Windows build is not code-signed, so Windows SmartScreen may warn you.
+          Choose "More info", then "Run anyway".
+
+          To check a download, compare its hash with `SHA256SUMS.txt`. In PowerShell:
+
+              Get-FileHash .\PatchStation2-*-setup.exe -Algorithm SHA256
+
+          ## Included software
+
+          The Windows build includes chdman from MAME 0.289, under the GPL-2.0 license, as a
+          separate program. Source: https://github.com/mamedev/mame/tree/mame0289
+          See THIRD_PARTY_NOTICES.md in the download for all notices.
+
+          Not affiliated with Sony Interactive Entertainment or the PCSX2 project. For use with discs you own.
+          EOF
+      - name: Create GitHub release
+        run: |
+          gh release create "$TAG" release/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "PatchStation2 ${TAG#v}" \
+            --notes-file notes.md

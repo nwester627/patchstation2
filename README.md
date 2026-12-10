@@ -4,6 +4,23 @@ Bake PCSX2 `.pnach` patches (widescreen, 60 fps, no-blur…) directly into your 
 
 > Work in progress. The engine, command line, patch lookup and a first version of the app window are done; installers come later. See [PLAN.md](PLAN.md).
 
+## Install
+
+**Windows:** download the installer (`PatchStation2-<version>-windows-x64-setup.exe`) or the portable zip (`...-portable.zip`, unzip anywhere) from the Releases page. The installer needs no administrator rights and can optionally add "Open with PatchStation2" for `.iso`, `.chd` and `.cue` files. `.chd` support is built in. The downloads are not code-signed, so Windows SmartScreen may warn you: choose **More info**, then **Run anyway**. To check a download, compare its hash with `SHA256SUMS.txt` from the same release:
+
+```
+Get-FileHash .\PatchStation2-0.1.0-windows-x64-setup.exe -Algorithm SHA256
+```
+
+**Anyone with Python 3.11 or newer:** there is no PyPI package yet. Install the wheel from the Releases page with [pipx](https://pipx.pypa.io/), or install from a clone:
+
+```
+pipx install "patchstation2-0.1.0-py3-none-any.whl[gui]"
+pipx install ".[gui]"
+```
+
+Leave out `[gui]` for the command line only. macOS and Linux app packages come later.
+
 ## App
 
 ```
