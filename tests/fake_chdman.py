@@ -7,8 +7,10 @@ the payload is the .bin; the .cue is regenerated on extraction.
 
 from __future__ import annotations
 
+import os
 import struct
 import sys
+import time
 from pathlib import Path
 
 HEADER = 124
@@ -46,6 +48,7 @@ def main(argv: list[str]) -> int:
             f'FILE "{bin_path.name}" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n'
         )
     elif command in ("createdvd", "createcd"):
+        time.sleep(float(os.environ.get("FAKE_CHDMAN_CREATE_DELAY", "0")))  # a slow compress
         source, out = Path(opts["-i"]), Path(opts["-o"])
         if out.exists():
             print("Error: file already exists", file=sys.stderr)

@@ -2,14 +2,24 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThreadPool, QUrl
-from PySide6.QtGui import QAction, QCloseEvent, QDragEnterEvent, QDropEvent, QKeySequence
+from PySide6.QtCore import QSize, Qt, QThreadPool, QUrl
+from PySide6.QtGui import (
+    QAction,
+    QCloseEvent,
+    QDragEnterEvent,
+    QDropEvent,
+    QIcon,
+    QKeySequence,
+    QPixmap,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QButtonGroup,
     QDialog,
     QDialogButtonBox,
@@ -26,6 +36,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QRadioButton,
     QStackedWidget,
+    QStyle,
     QTableWidget,
     QTableWidgetItem,
     QTreeWidget,
@@ -35,6 +46,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import __version__
+from ..core.cancel import CancelToken
 from ..core.classify import SectionReport, Verdict
 from ..core.engine import (
     Analysis,
@@ -46,9 +58,10 @@ from ..core.engine import (
     backup_path,
     default_output,
 )
-from ..core.errors import PatchDbError, PatchStationError, VersionMismatch
+from ..core.errors import Cancelled, PatchDbError, PatchStationError, VersionMismatch
 from ..core.patchdb import COLLECTION_NAME, PatchDatabase, not_found_message
 from ..core.pnach import PnachFile, load_pnach
+from .details import error_details
 from .worker import Job, Worker
 
 NOTICE = (
@@ -63,6 +76,7 @@ GAME_FILTER = "PS2 games (*.iso *.bin *.cue *.chd *.img);;All files (*)"
 PNACH_FILTER = "Patch files (*.pnach);;All files (*)"
 _NAME_ROLE = Qt.ItemDataRole.UserRole
 _INDEX_ROLE = Qt.ItemDataRole.UserRole + 1
+_PERCENT = re.compile(r"(\d{1,3})%\s*$")
 
 
 def _hex(data: bytes) -> str:
@@ -85,6 +99,41 @@ class _Opened:
     source_label: str
     message: str | None  # why there are no patches, when there aren't any
     warnings: list[str]
+
+
+class ErrorDialog(QDialog):
+    """An error message with a button that copies the technical details."""
+
+    def __init__(self, title: str, text: str, details: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self._details = details
+        layout = QVBoxLayout(self)
+        row = QHBoxLayout()
+        icon = QLabel()
+        icon.setPixmap(
+            self.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxWarning).pixmap(32, 32)
+        )
+        icon.setAlignment(Qt.AlignmentFlag.AlignTop)
+        message = QLabel(text)
+        message.setWordWrap(True)
+        message.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        message.setMinimumWidth(320)
+        row.addWidget(icon)
+        row.addWidget(message, 1)
+        layout.addLayout(row)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok)
+        self.copy_button = QPushButton("Copy details")
+        self.copy_button.setAccessibleName("Copy details")
+        self.copy_button.setToolTip("Copies technical details you can paste into a bug report.")
+        self.copy_button.clicked.connect(self.copy_details)
+        buttons.addButton(self.copy_button, QDialogButtonBox.ButtonRole.ActionRole)
+        buttons.accepted.connect(self.accept)
+        layout.addWidget(buttons)
+
+    def copy_details(self) -> None:
+        QApplication.clipboard().setText(self._details)
+        self.copy_button.setText("Copied ✓")
 
 
 class ChangesDialog(QDialog):
@@ -149,6 +198,9 @@ class MainWindow(QMainWindow):
         self._analysis: Analysis | None = None
         self._own_pnach: tuple[PnachFile, str] | None = None  # the user's own file, and its name
         self._busy = False
+        self._cancel: CancelToken | None = None
+        self._closing = False  # close the window as soon as the stopped job ends
+        self._on_cancelled: Callable[[], None] | None = None
         self._workers: list[Worker] = []
         self._handlers: tuple[
             Callable[[object], None], Callable[[BaseException], None] | None
@@ -269,7 +321,9 @@ class MainWindow(QMainWindow):
         self.version_label = QLabel()
         self.version_label.setWordWrap(True)
         self.version_label.setAccessibleName("Warning about the patch file")
-        self.version_label.setStyleSheet("font-weight: bold;")
+        version_font = self.version_label.font()
+        version_font.setBold(True)  # emphasis without a color; the ⚠ symbol marks it too
+        self.version_label.setFont(version_font)
         self.version_label.hide()
         layout.addWidget(self.version_label)
 
@@ -284,6 +338,13 @@ class MainWindow(QMainWindow):
         self.tree.setHeaderLabels(["Patch", "Can it be built in?"])
         self.tree.setRootIsDecorated(False)
         self.tree.setUniformRowHeights(True)
+        indicator = self.tree.style()
+        self.tree.setIconSize(
+            QSize(
+                indicator.pixelMetric(QStyle.PixelMetric.PM_IndicatorWidth),
+                indicator.pixelMetric(QStyle.PixelMetric.PM_IndicatorHeight),
+            )
+        )
         self.tree.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.tree.setAccessibleName("Patch list")
         self.tree.setAccessibleDescription("Tick the patches to build in. Press Space to tick.")
@@ -341,6 +402,12 @@ class MainWindow(QMainWindow):
         self.progress_bar.setAccessibleName("Working")
         self.progress_bar.hide()
         self.statusBar().addPermanentWidget(self.progress_bar)
+        self.stop_button = QPushButton("&Stop")
+        self.stop_button.setAccessibleName("Stop")
+        self.stop_button.setToolTip("Stop the current step. Your game file stays as it is.")
+        self.stop_button.clicked.connect(self.stop_clicked)
+        self.stop_button.hide()
+        self.statusBar().addPermanentWidget(self.stop_button)
 
     # --- dialogs (tests replace these) -----------------------------------------
 
@@ -357,8 +424,11 @@ class MainWindow(QMainWindow):
     def inform(self, title: str, text: str) -> None:
         QMessageBox.information(self, title, text)
 
-    def warn(self, title: str, text: str) -> None:
-        QMessageBox.warning(self, title, text)
+    def warn(self, title: str, text: str, details: str | None = None) -> None:
+        if details is None:
+            QMessageBox.warning(self, title, text)
+        else:
+            ErrorDialog(title, text, details, self).exec()
 
     def show_changes(self, plan: Plan) -> None:
         ChangesDialog(plan, self).exec()
@@ -391,27 +461,64 @@ class MainWindow(QMainWindow):
         on_done: Callable[[object], None],
         on_failed: Callable[[BaseException], None] | None = None,
         message: str = "Working...",
+        *,
+        cancel: CancelToken | None = None,
+        on_cancelled: Callable[[], None] | None = None,
     ) -> None:
         worker = Worker(job)
         worker.signals.progress.connect(self._on_progress)
         worker.signals.done.connect(self._on_done)
         worker.signals.failed.connect(self._on_failed)
         self._handlers = (on_done, on_failed)
+        self._cancel = cancel
+        self._on_cancelled = on_cancelled
         self._workers = [w for w in self._workers if not w.finished]
         self._workers.append(worker)
         self._busy = True
+        self.progress_bar.setRange(0, 0)
+        self.stop_button.setText("&Stop")
         self.statusBar().showMessage(message)
         self._refresh()
         QThreadPool.globalInstance().start(worker)
 
+    def stop_clicked(self) -> None:
+        if not self._busy:
+            return
+        if self._cancel is not None:
+            self._cancel.cancel()
+        self.stop_button.setEnabled(False)
+        self.statusBar().showMessage("Stopping...")
+
     def _on_progress(self, message: str) -> None:
+        if self._cancel is not None and self._cancel.cancelled:
+            return  # keep showing "Stopping..."
+        match = _PERCENT.search(message)
+        if match is None:
+            self.progress_bar.setRange(0, 0)
+        else:
+            self.progress_bar.setRange(0, 100)
+            self.progress_bar.setValue(min(int(match.group(1)), 100))
         self.statusBar().showMessage(message)
+
+    def _end_job(self) -> bool:
+        """Back to the normal state. Returns True when the window is closing instead."""
+        self._busy = False
+        self._cancel = None
+        self.statusBar().clearMessage()
+        self._refresh()
+        return self._closing
+
+    def _finish_close(self) -> None:
+        self._closing = False
+        self.close()
 
     def _on_done(self, result: object) -> None:
         on_done = self._handlers[0]
-        self._busy = False
-        self.statusBar().clearMessage()
-        self._refresh()
+        if self._end_job():
+            if isinstance(result, _Opened):
+                result.session.close()
+            self._finish_close()
+            return
         try:
             on_done(result)
         except Exception as exc:
@@ -419,17 +526,25 @@ class MainWindow(QMainWindow):
 
     def _on_failed(self, exc: object) -> None:
         on_failed = self._handlers[1]
-        self._busy = False
-        self.statusBar().clearMessage()
-        self._refresh()
+        on_cancelled = self._on_cancelled
         error = exc if isinstance(exc, BaseException) else RuntimeError(str(exc))
+        if self._end_job():
+            self._finish_close()
+            return
+        if isinstance(error, Cancelled):
+            self.statusBar().showMessage(str(error))
+            if on_cancelled is not None:
+                on_cancelled()
+            return
         (on_failed or self._show_error)(error)
 
     def _show_error(self, exc: BaseException) -> None:
-        if isinstance(exc, PatchStationError):
-            self.warn("PatchStation2 couldn't finish", str(exc))
-        else:
-            self.warn("Something went wrong", str(exc))
+        title = (
+            "PatchStation2 couldn't finish"
+            if isinstance(exc, PatchStationError)
+            else "Something went wrong"
+        )
+        self.warn(title, str(exc), error_details(exc))
 
     # --- opening a game --------------------------------------------------------------
 
@@ -444,18 +559,27 @@ class MainWindow(QMainWindow):
             return
         self._close_session()
         own = self._own_pnach
+        token = CancelToken()
 
         def job(progress: Progress) -> object:
-            session = GameSession(path, progress=progress)
+            session = GameSession(path, progress=progress, cancel=token)
             try:
                 result = self._look_up(session, own, progress)
             except BaseException:
                 session.close()
                 raise
             session.set_progress(None)
+            session.set_cancel(None)
             return result
 
-        self._start(job, self._opened, self._open_failed, f"Opening {path.name}...")
+        self._start(
+            job,
+            self._opened,
+            self._open_failed,
+            f"Opening {path.name}...",
+            cancel=token,
+            on_cancelled=lambda: self.stack.setCurrentIndex(0),
+        )
 
     @staticmethod
     def _look_up(
@@ -584,8 +708,18 @@ class MainWindow(QMainWindow):
         self.detail.setVisible(analysis is not None)
         self._refresh()
 
-    @staticmethod
-    def _make_item(index: int, report: SectionReport) -> QTreeWidgetItem:
+    def _blank_icon(self) -> QIcon:
+        """A clear icon as big as a checkbox, so rows without one still line up."""
+        style = self.tree.style()
+        size = QSize(
+            style.pixelMetric(QStyle.PixelMetric.PM_IndicatorWidth),
+            style.pixelMetric(QStyle.PixelMetric.PM_IndicatorHeight),
+        )
+        pixmap = QPixmap(size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        return QIcon(pixmap)
+
+    def _make_item(self, index: int, report: SectionReport) -> QTreeWidgetItem:
         author = report.section.author
         text = f"{report.name} (by {author})" if author else report.name
         item = QTreeWidgetItem([text, verdict_text(report)])
@@ -598,6 +732,7 @@ class MainWindow(QMainWindow):
             item.setCheckState(0, Qt.CheckState.Unchecked)
         else:
             item.setFlags(flags)  # can be selected to read why, but not ticked
+            item.setIcon(0, self._blank_icon())  # keeps the name in line with the ticked rows
         return item
 
     def _show_detail(self, current: QTreeWidgetItem | None, _previous: object = None) -> None:
@@ -638,6 +773,8 @@ class MainWindow(QMainWindow):
         has_game = self._session is not None
         is_cue = has_game and self._session is not None and self._session.kind == "cue"
         self.progress_bar.setVisible(busy)
+        self.stop_button.setVisible(busy and self._cancel is not None)
+        self.stop_button.setEnabled(not (self._cancel is not None and self._cancel.cancelled))
         self.open_action.setEnabled(not busy)
         self.pnach_action.setEnabled(not busy)
         self.open_button.setEnabled(not busy)
@@ -667,19 +804,22 @@ class MainWindow(QMainWindow):
         if not names:
             return
         options = self._bake_options(dry_run=True, allow_partial=True)
+        token = CancelToken()
 
         def job(progress: Progress) -> object:
             session.set_progress(progress)
+            session.set_cancel(token)
             try:
                 return session.bake(analysis.pnach, names, options)
             finally:
                 session.set_progress(None)
+                session.set_cancel(None)
 
         def done(result: object) -> None:
             assert isinstance(result, BakeResult)
             self.show_changes(result.plan)
 
-        self._start(job, done, message="Working out the changes...")
+        self._start(job, done, message="Working out the changes...", cancel=token)
 
     def bake_clicked(self) -> None:
         session, analysis = self._session, self._analysis
@@ -709,13 +849,16 @@ class MainWindow(QMainWindow):
         if session is None or analysis is None:
             return
         options = self._bake_options(allow_partial=allow_partial, ignore_version=ignore_version)
+        token = CancelToken()
 
         def job(progress: Progress) -> object:
             session.set_progress(progress)
+            session.set_cancel(token)
             try:
                 return session.bake(analysis.pnach, names, options)
             finally:
                 session.set_progress(None)
+                session.set_cancel(None)
 
         def failed(exc: BaseException) -> None:
             if isinstance(exc, VersionMismatch) and not ignore_version:
@@ -725,7 +868,18 @@ class MainWindow(QMainWindow):
             else:
                 self._show_error(exc)
 
-        self._start(job, lambda r: self._baked(r, session), failed, "Starting...")
+        def cancelled() -> None:
+            if session.kind == "chd":  # a CHD session can't bake again, so open it afresh
+                self.open_game(session.source)
+
+        self._start(
+            job,
+            lambda r: self._baked(r, session),
+            failed,
+            "Starting...",
+            cancel=token,
+            on_cancelled=cancelled,
+        )
 
     def _baked(self, result: object, session: GameSession) -> None:
         assert isinstance(result, BakeResult)
@@ -772,7 +926,14 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if self._busy:
-            self.inform("Please wait", "Please wait until the current step finishes.")
+            if not self._closing and self.confirm(
+                "Stop and close?",
+                "PatchStation2 is still working. Stop and close the window? "
+                "Your original game file won't be changed.",
+                "Stop and close",
+            ):
+                self._closing = True
+                self.stop_clicked()
             event.ignore()
             return
         self._close_session()

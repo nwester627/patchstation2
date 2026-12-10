@@ -55,6 +55,10 @@ class VerifyFailed(PatchStationError):
     """The written disc didn't contain exactly what was planned."""
 
 
+class Cancelled(PatchStationError):
+    """The user stopped the job. Nothing was changed."""
+
+
 class PatchDbError(PatchStationError):
     """PCSX2's patch collection couldn't be downloaded or read."""
 

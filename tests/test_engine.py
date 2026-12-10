@@ -3,17 +3,25 @@ import io
 import os
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
 from patchstation2.cli import EXIT_OK, EXIT_REFUSED, main
+from patchstation2.core.cancel import CancelToken
 from patchstation2.core.classify import Verdict
 from patchstation2.core.crc import elf_crc
 from patchstation2.core.disc import read_boot_info
 from patchstation2.core.engine import BakeOptions, GameSession, analyze, bake, inspect
-from patchstation2.core.errors import ChdmanError, OutputError, SelectionError, VersionMismatch
+from patchstation2.core.errors import (
+    Cancelled,
+    ChdmanError,
+    OutputError,
+    SelectionError,
+    VersionMismatch,
+)
 from patchstation2.core.iso9660 import Iso9660
 from patchstation2.core.pnach import load_pnach, parse_pnach
 from patchstation2.core.sectors import SectorImage
@@ -261,3 +269,56 @@ class CliTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CancelTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.pnach = parse_pnach(PNACH, source_name=f"SLUS-12345_{CRC:08X}.pnach")
+
+    def assert_nothing_left(self, original: Path, before: str) -> None:
+        self.assertEqual(sha(original), before)
+        self.assertEqual(sorted(p.name for p in self.dir.iterdir()), [original.name])
+
+    def test_stop_before_baking(self) -> None:
+        iso = synth.write(self.dir / "Game.iso", synth.make_game_iso(ELF))
+        before = sha(iso)
+        token = CancelToken()
+        token.cancel()
+        with GameSession(iso, cancel=token) as session, self.assertRaises(Cancelled):
+            session.bake(self.pnach, ["Widescreen 16:9"])
+        self.assert_nothing_left(iso, before)
+
+    def test_stop_while_copying_a_replace(self) -> None:
+        iso = synth.write(self.dir / "Game.iso", synth.make_game_iso(ELF))
+        before = sha(iso)
+        token = CancelToken()
+
+        def progress(message: str) -> None:
+            if message.startswith("Copying"):
+                token.cancel()
+
+        with GameSession(iso, progress=progress, cancel=token) as session:
+            with self.assertRaisesRegex(Cancelled, "wasn't changed"):
+                session.bake(self.pnach, ["Widescreen 16:9"], BakeOptions(replace=True))
+        self.assert_nothing_left(iso, before)
+
+    def test_stop_kills_a_running_chdman(self) -> None:
+        chd = self.dir / "Game.chd"
+        write_fake_chd(chd, synth.make_game_iso(ELF), b"DVD ")
+        before = sha(chd)
+        token = CancelToken()
+
+        def progress(message: str) -> None:
+            if message.startswith("Compressing"):
+                token.cancel()
+
+        started = time.monotonic()
+        with mock.patch.dict(os.environ, {"FAKE_CHDMAN_CREATE_DELAY": "30"}):
+            with GameSession(chd, chdman=FAKE_CHDMAN, progress=progress, cancel=token) as s:
+                with self.assertRaises(Cancelled):
+                    s.bake(self.pnach, ["Widescreen 16:9"], BakeOptions(chdman=FAKE_CHDMAN))
+        self.assertLess(time.monotonic() - started, 15)
+        self.assert_nothing_left(chd, before)

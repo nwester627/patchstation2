@@ -16,6 +16,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .cancel import CancelToken, check
 from .chd import Chdman, chd_logical_size, find_chdman, is_chd
 from .classify import LineResult, SectionReport, Verdict, classify_section
 from .crc import elf_crc, find_compensation_offset
@@ -212,6 +213,7 @@ def _working_image(
     work_root: Path,
     output_dir: Path | None,
     say: Progress,
+    cancel: CancelToken | None = None,
 ) -> Iterator[_Work]:
     """Yield an uncompressed image to read (and, for CHD, to change in place)."""
     if kind == "image":
@@ -222,7 +224,7 @@ def _working_image(
         yield _Work(image=bin_path, cue=source, cue_text=text, container="BIN/CUE")
         return
 
-    chdman = Chdman(find_chdman(chdman_command))
+    chdman = Chdman(find_chdman(chdman_command), cancel)
     chd_kind = chdman.kind(source)
     unpacked = chd_logical_size(source) or source.stat().st_size * 3
     needed = unpacked
@@ -550,8 +552,10 @@ class GameSession:
         temp_dir: Path | None = None,
         output_dir: Path | None = None,
         progress: Progress | None = None,
+        cancel: CancelToken | None = None,
     ) -> None:
         self.source = Path(source)
+        self._cancel = cancel
         self.kind = _input_kind(self.source)
         self._chdman = chdman
         self._say = progress or _quiet
@@ -560,7 +564,9 @@ class GameSession:
         self._stack = ExitStack()
         try:
             self._work = self._stack.enter_context(
-                _working_image(self.source, self.kind, chdman, work_root, output_dir, self._say)
+                _working_image(
+                    self.source, self.kind, chdman, work_root, output_dir, self._say, cancel
+                )
             )
             self._say("Reading the game...")
             self.info, self._data, self._entry, self._elf = _read_game(self._work, self.source)
@@ -580,6 +586,10 @@ class GameSession:
 
     def set_progress(self, progress: Progress | None) -> None:
         self._say = progress or _quiet
+
+    def set_cancel(self, cancel: CancelToken | None) -> None:
+        """Use ``cancel`` to stop the next bake (a fresh token per job)."""
+        self._cancel = cancel
 
     def analyze(self, pnach_source: PnachSource) -> Analysis:
         pnach = _resolve(pnach_source, self.info)
@@ -625,6 +635,8 @@ class GameSession:
         if opts.dry_run or plan.already_applied:
             return BakeResult(plan, None, None, False)
 
+        cancel = self._cancel
+        check(cancel)
         out_dir = final.parent
         staging = _make_temp_dir(out_dir)
         try:
@@ -633,10 +645,11 @@ class GameSession:
                 self._used_up = True  # the unpacked copy is about to change
                 say("Changing the disc...")
                 _verify(work.image, plan, _apply(work.image, plan))
+                check(cancel)
                 staged = staging / "patched.chd"
                 _require_space(out_dir, path.stat().st_size)
                 say("Compressing the patched disc into a new CHD (this can take a while)...")
-                chdman = Chdman(find_chdman(opts.chdman or self._chdman))
+                chdman = Chdman(find_chdman(opts.chdman or self._chdman), cancel)
                 assert work.chd_kind is not None
                 chdman.create(work.chd_kind, work.cue or work.image, staged)
                 say("Checking the new CHD...")
@@ -644,9 +657,9 @@ class GameSession:
                 pairs = [(staged, final)]
             else:
                 _require_space(out_dir, work.image.stat().st_size)
-                say("Copying the game...")
                 staged = staging / "patched.img"
-                shutil.copyfile(work.image, staged)
+                _copy(work.image, staged, say, cancel)
+                check(cancel)
                 say("Changing the copy...")
                 _verify(staged, plan, _apply(staged, plan))
                 pairs = [(staged, finals[-1])]
@@ -657,11 +670,33 @@ class GameSession:
                         _rewrite_cue(work.cue_text, finals[-1].name), encoding="utf-8"
                     )
                     pairs.append((staged_cue, final))
+            check(cancel)  # last chance to stop: saving below is never interrupted
             say("Saving...")
             _commit(pairs, path if opts.replace else None, backup)
         finally:
             shutil.rmtree(staging, ignore_errors=True)
         return BakeResult(plan, final, backup, True)
+
+
+_COPY_CHUNK = 8 * 1024 * 1024
+
+
+def _copy(src: Path, dst: Path, say: Progress, cancel: CancelToken | None) -> None:
+    """Copy a game image in chunks, reporting progress and stopping when asked."""
+    total = src.stat().st_size
+    done = 0
+    last = -1
+    with open(src, "rb") as fin, open(dst, "wb") as fout:
+        while chunk := fin.read(_COPY_CHUNK):
+            check(cancel)
+            fout.write(chunk)
+            done += len(chunk)
+            percent = done * 100 // total if total else 100
+            if percent // 5 != last // 5:  # report every 5%
+                say(f"Copying the game... {percent}%")
+                last = percent
+    if done == 0:
+        say("Copying the game... 100%")
 
 
 def _size(n: int) -> str:
