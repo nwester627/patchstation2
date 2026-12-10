@@ -35,6 +35,9 @@ from .pnach import PnachFile, PnachSection
 from .sectors import SectorImage, raw_sector_ok
 
 Progress = Callable[[str], None]
+# Either a patch file, or a function that finds patches once the game is identified
+# (used to look up PCSX2's patch collection without unpacking a CHD twice).
+PnachSource = PnachFile | Callable[["GameInfo"], PnachFile]
 
 _SPACE_MARGIN = 64 * 1024 * 1024
 _CUE_FILE = re.compile(r'^(?P<pre>\s*FILE\s+)(?:"(?P<q>[^"]*)"|(?P<u>\S+))(?P<post>\s+.*)?$', re.I)
@@ -77,6 +80,7 @@ class Analysis:
 @dataclass
 class Plan:
     info: GameInfo
+    pnach: PnachFile
     reports: list[SectionReport]
     changes: list[Change]
     skipped: list[tuple[str, LineResult]]
@@ -289,9 +293,13 @@ def version_problem(info: GameInfo, pnach: PnachFile) -> str | None:
     return None
 
 
+def _resolve(pnach: PnachSource, info: GameInfo) -> PnachFile:
+    return pnach if isinstance(pnach, PnachFile) else pnach(info)
+
+
 def analyze(
     source: str | Path,
-    pnach: PnachFile,
+    pnach_source: PnachSource,
     *,
     chdman: Sequence[str] | str | None = None,
     temp_dir: Path | None = None,
@@ -302,6 +310,7 @@ def analyze(
     kind = _input_kind(path)
     with _working_image(path, kind, chdman, temp_dir or path.parent, None, progress or _quiet) as w:
         info, _data, _entry, elf = _read_game(w, path)
+    pnach = _resolve(pnach_source, info)
     reports = [classify_section(s, elf) for s in pnach.sections]
     return Analysis(info, pnach, reports, version_problem(info, pnach))
 
@@ -312,21 +321,28 @@ def make_plan(
     entry: IsoEntry,
     elf: Elf,
     pnach: PnachFile,
-    names: Sequence[str],
+    names: Sequence[str] | None,
     *,
     allow_partial: bool = False,
     ignore_version: bool = False,
 ) -> Plan:
-    if not names:
-        raise SelectionError("Choose at least one patch to build in.")
-    selected: list[PnachSection] = []
-    for name in names:
-        found = pnach.find(name)
-        if not found:
-            available = ", ".join(repr(s.name) for s in pnach.sections)
-            raise SelectionError(f"There's no patch named {name!r}. This file has: {available}.")
-        selected += [s for s in found if s not in selected]
-    reports = [classify_section(s, elf) for s in selected]
+    """Plan the named patches, or with ``names=None`` every patch that can be built in."""
+    if names is None:
+        allowed = {Verdict.BUILT_IN, Verdict.PARTIAL} if allow_partial else {Verdict.BUILT_IN}
+        reports = [r for s in pnach.sections if (r := classify_section(s, elf)).verdict in allowed]
+        if not reports:
+            raise SelectionError("None of the patches for this game can be built into the disc.")
+    else:
+        if not names:
+            raise SelectionError("Choose at least one patch to build in.")
+        selected: list[PnachSection] = []
+        for name in names:
+            found = pnach.find(name)
+            if not found:
+                available = ", ".join(repr(s.name) for s in pnach.sections)
+                raise SelectionError(f"There's no patch named {name!r}. Available: {available}.")
+            selected += [s for s in found if s not in selected]
+        reports = [classify_section(s, elf) for s in selected]
 
     warnings: list[str] = []
     problem = version_problem(info, pnach)
@@ -398,6 +414,7 @@ def make_plan(
     skipped = [(r.name, lr) for r in reports for lr in r.skipped]
     return Plan(
         info=info,
+        pnach=pnach,
         reports=reports,
         changes=changes,
         skipped=skipped,
@@ -471,12 +488,16 @@ def _commit(pairs: list[tuple[Path, Path]], replace: Path | None, backup: Path |
 
 def bake(
     source: str | Path,
-    pnach: PnachFile,
-    names: Sequence[str],
+    pnach_source: PnachSource,
+    names: Sequence[str] | None,
     options: BakeOptions | None = None,
     progress: Progress | None = None,
 ) -> BakeResult:
-    """Build the chosen patches into a copy of the game (or preview them)."""
+    """Build the chosen patches into a copy of the game (or preview them).
+
+    ``names=None`` picks every patch that can be fully built in (with
+    ``allow_partial``, also those that partly can).
+    """
     opts = options or BakeOptions()
     say = progress or _quiet
     path = Path(source)
@@ -515,7 +536,7 @@ def bake(
             data,
             entry,
             elf,
-            pnach,
+            _resolve(pnach_source, info),
             names,
             allow_partial=opts.allow_partial,
             ignore_version=opts.ignore_version,

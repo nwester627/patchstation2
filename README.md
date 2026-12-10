@@ -2,7 +2,7 @@
 
 Bake PCSX2 `.pnach` patches (widescreen, 60 fps, no-blur…) directly into your own PS2 disc images, keeping the game's original ID code (CRC) so emulators and patch databases still recognize it.
 
-> Work in progress. Milestone 1 (core engine + command line) is done; the app with a window comes later. See [PLAN.md](PLAN.md).
+> Work in progress. The engine, command line and patch lookup (milestones 1 and 2) are done; the app with a window comes next. See [PLAN.md](PLAN.md).
 
 ## Command line
 
@@ -11,17 +11,30 @@ Needs Python 3.11 or newer. No other packages.
 ```
 pip install .
 patchstation2 info  "Game.iso"
-patchstation2 list  "Game.iso" --pnach SLUS-12345_1A2B3C4D.pnach
-patchstation2 bake  "Game.iso" --pnach SLUS-12345_1A2B3C4D.pnach --patch "Widescreen 16:9" --dry-run
-patchstation2 bake  "Game.iso" --pnach SLUS-12345_1A2B3C4D.pnach --patch "Widescreen 16:9"
+patchstation2 list  "Game.iso"
+patchstation2 bake  "Game.iso" --patch "Widescreen 16:9" --dry-run
+patchstation2 bake  "Game.iso" --patch "Widescreen 16:9"
+patchstation2 bake  "Game.iso" --all
 ```
 
-- **info** shows the game's serial and ID code (CRC).
-- **list** shows every patch in the file, marked `[built in]` (can be stored on the disc), `[partly]`, or `[runtime only]` (only works while an emulator applies it), with the reason in plain words.
+- **info** shows the game's serial and ID code (CRC), and how many patches the saved patch collection has for it. It never goes online.
+- **list** shows every patch for the game, marked `[built in]` (can be stored on the disc), `[partly]`, or `[runtime only]` (only works while an emulator applies it), with the reason in plain words.
 - **bake** writes `Game (patched).iso` next to the original. The original is never changed. `--replace` swaps the patched disc in and keeps the original as `Game (original).iso`. `--dry-run` lists every address with its old and new value and writes nothing. `--all` picks every patch that can be fully built in.
+- **update-patches** downloads the latest patch collection now.
+
+### Where patches come from
+
+By default, patches come from [PCSX2's patch collection](https://github.com/PCSX2/pcsx2_patches), made by the PCSX2 community. Each patch's author is shown next to it. PatchStation2 doesn't include these patches: the first time you look a game up, it downloads the whole collection (about 2 MB) from GitHub. Downloading everything, instead of one file per game, means GitHub never learns which games you have. The copy is saved in your cache folder and refreshed at most once a week; if the refresh fails, the saved copy is used.
+
+- `--offline` only uses the saved copy and never connects.
+- `--update-patches` downloads a fresh copy first.
+- `--pnach FILE` uses your own patch file instead, with no download.
+
+The cache folder is `%LOCALAPPDATA%\PatchStation2\Cache` on Windows, `~/Library/Caches/PatchStation2` on macOS and `~/.cache/patchstation2` on Linux (or set `PATCHSTATION2_CACHE`). Nothing else is ever sent anywhere.
 
 Safety checks:
 
+- Patches from the collection are matched by serial and ID code, so only patches made for your exact version are offered. If the collection only has other versions, it says so.
 - A patch file named for a different ID code (another version of the game) is refused. `--ignore-version` overrides this, for experts only.
 - Patches that can only partly be built in are refused unless you add `--allow-partial`.
 - After writing, the disc is read back to confirm every change landed and the ID code is unchanged. Only then is the file saved under its final name.

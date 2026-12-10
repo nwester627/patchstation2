@@ -1,10 +1,12 @@
 import hashlib
 import io
+import os
 import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 from patchstation2.cli import EXIT_OK, EXIT_REFUSED, main
 from patchstation2.core.classify import Verdict
@@ -191,6 +193,9 @@ class CliTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
+        env = mock.patch.dict(os.environ, {"PATCHSTATION2_CACHE": str(self.dir / "cache")})
+        env.start()
+        self.addCleanup(env.stop)
         self.iso = synth.write(self.dir / "Game.iso", synth.make_game_iso(ELF))
         self.pnach = self.dir / f"SLUS-12345_{CRC:08X}.pnach"
         self.pnach.write_text(PNACH)

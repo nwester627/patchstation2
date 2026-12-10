@@ -42,8 +42,11 @@ KNOWN_TYPES = set(SIMPLE_TYPES) | {"bytes", "extended"}
 
 _TEXT_KEYS = {"author", "description", "comment", "gametitle"}
 _HEX = re.compile(r"(?:0x)?([0-9A-Fa-f]+)")
-_FILENAME = re.compile(r"(?:^|[^0-9A-Za-z])([A-Za-z]{4}-\d{5})_([0-9A-Fa-f]{8})(?![0-9A-Fa-f])")
-_FILENAME_CRC_ONLY = re.compile(r"([0-9A-Fa-f]{8})")
+# SERIAL_CRC; a few published files drop the CRC's leading zero (7 digits).
+_FILENAME = re.compile(
+    r"(?:^|[^0-9A-Za-z])([A-Za-z]{4}-\d{5})_([0-9A-Fa-f]{7,8})(?![0-9A-Fa-f])"
+)
+_FILENAME_CRC_ONLY = re.compile(r"([0-9A-Fa-f]{7,8})")
 
 
 @dataclass
