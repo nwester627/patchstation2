@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "patchstation2"
+dynamic = ["version"]
+description = "Build PCSX2 .pnach patches into your own PS2 disc images, keeping the game's ID code (CRC)."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = []
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Topic :: Games/Entertainment",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6", "mypy>=1.10"]
+
+[project.scripts]
+patchstation2 = "patchstation2.cli:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "patchstation2.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["patchstation2*"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+extend-exclude = ["prototype"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.mypy]
+strict = true
+files = ["patchstation2"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
