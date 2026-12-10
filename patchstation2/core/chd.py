@@ -17,6 +17,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from .cancel import CancelToken
 from .errors import ChdmanError, NotPS2Image
 
 CHD_MAGIC = b"MComprHD"
@@ -77,26 +78,37 @@ def find_chdman(explicit: Sequence[str] | str | None = None) -> list[str]:
 
 
 class Chdman:
-    def __init__(self, command: Sequence[str]) -> None:
+    def __init__(self, command: Sequence[str], cancel: CancelToken | None = None) -> None:
         self.command = list(command)
+        self.cancel = cancel
 
     def _run(self, *args: str) -> str:
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # never flash a console window
         try:
-            proc = subprocess.run(
+            proc = subprocess.Popen(
                 [*self.command, *args],
-                capture_output=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                stdin=subprocess.DEVNULL,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
                 creationflags=flags,
-                check=False,
             )
         except FileNotFoundError:
             raise ChdmanError(MISSING, cli_hint=MISSING_HINT) from None
         except OSError as exc:
             raise ChdmanError(f"chdman couldn't be started ({exc.strerror}).") from None
-        output = (proc.stdout or "") + (proc.stderr or "")
+        while True:
+            try:
+                stdout, stderr = proc.communicate(timeout=0.25)
+                break
+            except subprocess.TimeoutExpired:
+                if self.cancel is not None and self.cancel.cancelled:
+                    proc.kill()
+                    proc.communicate()
+                    self.cancel.check()
+        output = (stdout or "") + (stderr or "")
         if proc.returncode != 0:
             tail = "\n".join(line for line in output.replace("\r", "\n").splitlines() if line)
             tail = "\n".join(tail.splitlines()[-5:])
