@@ -12,7 +12,7 @@ import re
 import shutil
 import tempfile
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -199,7 +199,8 @@ def _make_temp_dir(folder: Path) -> Path:
     except OSError:
         raise OutputError(
             f"PatchStation2 can't write to {folder}. If it's read-only or a cloud-synced "
-            "folder, choose another folder with --output."
+            "folder, choose another folder.",
+            cli_hint="Use --output to pick one.",
         ) from None
 
 
@@ -273,11 +274,8 @@ def inspect(
     progress: Progress | None = None,
 ) -> GameInfo:
     """Identify a game: serial, ID code (CRC) and main program."""
-    path = Path(source)
-    kind = _input_kind(path)
-    with _working_image(path, kind, chdman, temp_dir or path.parent, None, progress or _quiet) as w:
-        info, _data, _entry, _elf = _read_game(w, path)
-    return info
+    with GameSession(source, chdman=chdman, temp_dir=temp_dir, progress=progress) as session:
+        return session.info
 
 
 def version_problem(info: GameInfo, pnach: PnachFile) -> str | None:
@@ -306,13 +304,8 @@ def analyze(
     progress: Progress | None = None,
 ) -> Analysis:
     """Classify every patch in ``pnach`` against the game."""
-    path = Path(source)
-    kind = _input_kind(path)
-    with _working_image(path, kind, chdman, temp_dir or path.parent, None, progress or _quiet) as w:
-        info, _data, _entry, elf = _read_game(w, path)
-    pnach = _resolve(pnach_source, info)
-    reports = [classify_section(s, elf) for s in pnach.sections]
-    return Analysis(info, pnach, reports, version_problem(info, pnach))
+    with GameSession(source, chdman=chdman, temp_dir=temp_dir, progress=progress) as session:
+        return session.analyze(pnach_source)
 
 
 def make_plan(
@@ -348,7 +341,7 @@ def make_plan(
     problem = version_problem(info, pnach)
     if problem and not ignore_version:
         raise VersionMismatch(
-            problem + " Use --ignore-version only if you know the patch fits your disc."
+            problem, cli_hint="Use --ignore-version only if you know the patch fits your disc."
         )
     if problem:
         warnings.append(problem)
@@ -365,8 +358,8 @@ def make_plan(
         if report.verdict is Verdict.PARTIAL and not allow_partial:
             raise SelectionError(
                 f"Only part of {report.name!r} can be built in "
-                f"({len(report.built_in_results)} of {len(report.results)} lines). {reasons} "
-                "Use --allow-partial only if you know the patch works without the rest."
+                f"({len(report.built_in_results)} of {len(report.results)} lines). {reasons}",
+                cli_hint="Use --allow-partial only if you know the patch works without the rest.",
             )
 
     original = bytes(elf_data)
@@ -499,10 +492,20 @@ def bake(
     ``allow_partial``, also those that partly can).
     """
     opts = options or BakeOptions()
-    say = progress or _quiet
     path = Path(source)
-    kind = _input_kind(path)
+    final, _finals, _backup = _targets(path, _input_kind(path), opts)  # fail before unpacking
+    with GameSession(
+        path,
+        chdman=opts.chdman,
+        temp_dir=opts.temp_dir,
+        output_dir=final.parent,
+        progress=progress,
+    ) as session:
+        return session.bake(pnach_source, names, opts)
 
+
+def _targets(path: Path, kind: str, opts: BakeOptions) -> tuple[Path, list[Path], Path | None]:
+    """Work out (and check) where a bake writes: (output, all output files, backup)."""
     if opts.replace and opts.output:
         raise OutputError("Choose either a new output file or replacing the original, not both.")
     if opts.replace and kind == "cue":
@@ -518,25 +521,103 @@ def bake(
         finals.append(final.with_suffix(".bin"))
     if not opts.dry_run:
         if not opts.replace and final.resolve() == path.resolve():
-            raise OutputError("That would overwrite the original. Use --replace to do that.")
+            raise OutputError(
+                "That would overwrite the original.", cli_hint="Use --replace to do that."
+            )
         for target in ([backup] if backup else finals):
             if target.exists():
                 raise OutputError(
-                    f"{target.name} already exists. Delete or rename it, "
-                    "or choose another name with --output."
+                    f"{target.name} already exists. Delete or rename it first.",
+                    cli_hint="Or choose another name with --output.",
                 )
-    out_dir = final.parent
-    work_root = Path(opts.temp_dir) if opts.temp_dir else out_dir
+    return final, finals, backup
 
-    with _working_image(path, kind, opts.chdman, work_root, out_dir, say) as work:
-        say("Reading the game...")
-        info, data, entry, elf = _read_game(work, path)
-        plan = make_plan(
-            info,
-            data,
-            entry,
-            elf,
-            _resolve(pnach_source, info),
+
+class GameSession:
+    """An opened game, ready to list patches and bake.
+
+    A CHD is unpacked once, when the session opens, and kept until ``close()``,
+    so listing patches and then baking doesn't unpack it twice. Baking a CHD
+    changes that unpacked copy, so afterwards the session can't bake again:
+    open a new one.
+    """
+
+    def __init__(
+        self,
+        source: str | Path,
+        *,
+        chdman: Sequence[str] | str | None = None,
+        temp_dir: Path | None = None,
+        output_dir: Path | None = None,
+        progress: Progress | None = None,
+    ) -> None:
+        self.source = Path(source)
+        self.kind = _input_kind(self.source)
+        self._chdman = chdman
+        self._say = progress or _quiet
+        self._used_up = False
+        work_root = Path(temp_dir) if temp_dir else output_dir or self.source.parent
+        self._stack = ExitStack()
+        try:
+            self._work = self._stack.enter_context(
+                _working_image(self.source, self.kind, chdman, work_root, output_dir, self._say)
+            )
+            self._say("Reading the game...")
+            self.info, self._data, self._entry, self._elf = _read_game(self._work, self.source)
+        except BaseException:
+            self._stack.close()
+            raise
+
+    def close(self) -> None:
+        """Delete any unpacked copy. Safe to call more than once."""
+        self._stack.close()
+
+    def __enter__(self) -> GameSession:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+    def set_progress(self, progress: Progress | None) -> None:
+        self._say = progress or _quiet
+
+    def analyze(self, pnach_source: PnachSource) -> Analysis:
+        pnach = _resolve(pnach_source, self.info)
+        reports = [classify_section(s, self._elf) for s in pnach.sections]
+        return Analysis(self.info, pnach, reports, version_problem(self.info, pnach))
+
+    def plan(
+        self,
+        pnach_source: PnachSource,
+        names: Sequence[str] | None,
+        *,
+        allow_partial: bool = False,
+        ignore_version: bool = False,
+    ) -> Plan:
+        return make_plan(
+            self.info,
+            self._data,
+            self._entry,
+            self._elf,
+            _resolve(pnach_source, self.info),
+            names,
+            allow_partial=allow_partial,
+            ignore_version=ignore_version,
+        )
+
+    def bake(
+        self,
+        pnach_source: PnachSource,
+        names: Sequence[str] | None,
+        options: BakeOptions | None = None,
+    ) -> BakeResult:
+        if self._used_up:
+            raise RuntimeError("this session already baked a CHD; open the game again")
+        opts = options or BakeOptions()
+        say, path, work = self._say, self.source, self._work
+        final, finals, backup = _targets(path, self.kind, opts)
+        plan = self.plan(
+            pnach_source,
             names,
             allow_partial=opts.allow_partial,
             ignore_version=opts.ignore_version,
@@ -544,16 +625,18 @@ def bake(
         if opts.dry_run or plan.already_applied:
             return BakeResult(plan, None, None, False)
 
+        out_dir = final.parent
         staging = _make_temp_dir(out_dir)
         try:
             pairs: list[tuple[Path, Path]]
-            if kind == "chd":
+            if self.kind == "chd":
+                self._used_up = True  # the unpacked copy is about to change
                 say("Changing the disc...")
                 _verify(work.image, plan, _apply(work.image, plan))
                 staged = staging / "patched.chd"
                 _require_space(out_dir, path.stat().st_size)
                 say("Compressing the patched disc into a new CHD (this can take a while)...")
-                chdman = Chdman(find_chdman(opts.chdman))
+                chdman = Chdman(find_chdman(opts.chdman or self._chdman))
                 assert work.chd_kind is not None
                 chdman.create(work.chd_kind, work.cue or work.image, staged)
                 say("Checking the new CHD...")
@@ -567,7 +650,7 @@ def bake(
                 say("Changing the copy...")
                 _verify(staged, plan, _apply(staged, plan))
                 pairs = [(staged, finals[-1])]
-                if kind == "cue":
+                if self.kind == "cue":
                     assert work.cue_text is not None
                     staged_cue = staging / "patched.cue"
                     staged_cue.write_text(
@@ -578,7 +661,7 @@ def bake(
             _commit(pairs, path if opts.replace else None, backup)
         finally:
             shutil.rmtree(staging, ignore_errors=True)
-    return BakeResult(plan, final, backup, True)
+        return BakeResult(plan, final, backup, True)
 
 
 def _size(n: int) -> str:

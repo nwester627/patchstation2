@@ -191,9 +191,9 @@ class PatchDatabase:
         if offline:
             if not self.available:
                 raise PatchDbError(
-                    f"There's no saved copy of {COLLECTION_NAME} yet, and --offline means "
-                    "PatchStation2 won't download it. Run once without --offline, or use your "
-                    "own .pnach file with --pnach."
+                    f"There's no saved copy of {COLLECTION_NAME} yet, and PatchStation2 was "
+                    "told not to download it.",
+                    cli_hint="Run once without --offline, or use your own file with --pnach.",
                 )
             return []
         if not (refresh or not self.available or self.is_stale()):
@@ -203,8 +203,8 @@ class PatchDatabase:
         except PatchDbError as exc:
             if not self.available:
                 raise PatchDbError(
-                    f"{exc} Check your internet connection, or use your own .pnach file "
-                    "with --pnach."
+                    f"{exc} Check your internet connection, or use your own .pnach file.",
+                    cli_hint="Use --pnach FILE.",
                 ) from None
             return [f"{exc} Using the copy {self.describe_age()}."]
         return []
@@ -219,9 +219,10 @@ class PatchDatabase:
                 with zipfile.ZipFile(self.zip_path) as zf:
                     self._entries = [e for e in map(_entry, zf.infolist()) if e is not None]
             except (zipfile.BadZipFile, OSError):
+                self.zip_path.unlink(missing_ok=True)  # the next lookup downloads a fresh copy
                 raise PatchDbError(
-                    f"The saved copy of {COLLECTION_NAME} is damaged. "
-                    "Run with --update-patches to download it again."
+                    f"The saved copy of {COLLECTION_NAME} was damaged, so it was removed. "
+                    "It will be downloaded again the next time you look up a game."
                 ) from None
         return self._entries
 
@@ -271,5 +272,5 @@ def not_found_message(serial: str | None, crc: int, lookup: Lookup) -> str:
         )
     return (
         f"{COLLECTION_NAME} has no patches for this game ({game}). "
-        "If you have a .pnach file for it, use --pnach."
+        "If you have a .pnach file for it, you can use that instead."
     )

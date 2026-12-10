@@ -25,8 +25,9 @@ _CD_TAGS = {"CHT2", "CHTR", "CHCD"}
 
 MISSING = (
     "Working with .chd files needs chdman, a free tool from the MAME project. "
-    "Install it, or tell PatchStation2 where it is with --chdman."
+    "Install it so PatchStation2 can find it."
 )
+MISSING_HINT = "Or give its location with --chdman."
 
 
 def is_chd(path: Path) -> bool:
@@ -72,7 +73,7 @@ def find_chdman(explicit: Sequence[str] | str | None = None) -> list[str]:
     found = shutil.which("chdman")
     if found:
         return [found]
-    raise ChdmanError(MISSING)
+    raise ChdmanError(MISSING, cli_hint=MISSING_HINT)
 
 
 class Chdman:
@@ -92,7 +93,7 @@ class Chdman:
                 check=False,
             )
         except FileNotFoundError:
-            raise ChdmanError(MISSING) from None
+            raise ChdmanError(MISSING, cli_hint=MISSING_HINT) from None
         except OSError as exc:
             raise ChdmanError(f"chdman couldn't be started ({exc.strerror}).") from None
         output = (proc.stdout or "") + (proc.stderr or "")
