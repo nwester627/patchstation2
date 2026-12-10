@@ -327,3 +327,11 @@ class GuiTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SelfTestTests(unittest.TestCase):
+    def test_self_test_builds_the_window_and_exits(self) -> None:
+        from patchstation2.gui import app
+
+        with mock.patch.dict(os.environ, {"PATCHSTATION2_SELF_TEST": "1"}):
+            self.assertEqual(app.main([]), 0)

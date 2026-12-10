@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -16,6 +17,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     app = QApplication.instance() or QApplication(["patchstation2", *args])
     app.setApplicationName("PatchStation2")
     window = MainWindow()
+    if os.environ.get("PATCHSTATION2_SELF_TEST"):  # release check: the window builds, then quit
+        app.processEvents()
+        window.close()
+        return 0
     window.show()
     if args:
         window.open_game(Path(args[0]))
