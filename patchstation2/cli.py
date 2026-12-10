@@ -1,4 +1,4 @@
-"""Command-line interface: ``patchstation2 info|list|bake|update-patches``."""
+"""Command-line interface: ``patchstation2 info|list|bake|update-patches|settings``."""
 
 from __future__ import annotations
 
@@ -29,6 +29,7 @@ from .core.errors import (
 )
 from .core.patchdb import COLLECTION_NAME, PatchDatabase, not_found_message
 from .core.pnach import PnachFile, load_pnach
+from .core.settings import Settings, display_path, load_settings, save_settings, settings_path
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -118,8 +119,13 @@ def _pnach_source(args: argparse.Namespace) -> PnachSource:
     if args.pnach:
         return load_pnach(args.pnach)
     db = PatchDatabase()
+    # Downloading needs a yes: the saved setting, or --update-patches for this run only.
+    allowed = args.update_patches or load_settings().download_patches is True
     for warning in db.ensure(
-        offline=args.offline, refresh=args.update_patches, progress=_progress(args)
+        offline=args.offline,
+        refresh=args.update_patches,
+        allow_download=allowed,
+        progress=_progress(args),
     ):
         _warn(warning)
 
@@ -221,6 +227,16 @@ def _cmd_update_patches(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_settings(args: argparse.Namespace) -> int:
+    if args.download_patches is not None:
+        save_settings(Settings(download_patches=args.download_patches == "on"))
+    current = load_settings().download_patches
+    state = "not asked yet (off)" if current is None else ("on" if current else "off")
+    _print(f"Download {COLLECTION_NAME}: {state}")
+    _print(f"Settings file: {display_path(settings_path())}")
+    return EXIT_OK
+
+
 def _say(message: str) -> None:
     print(message, file=sys.stderr, flush=True)
 
@@ -310,12 +326,20 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser(
         "update-patches",
         parents=[quiet],
-        help=f"download the latest {COLLECTION_NAME} from GitHub",
+        help=f"download the latest {COLLECTION_NAME} from GitHub now (this run only)",
+    )
+
+    p_settings = sub.add_parser("settings", help="show or change PatchStation2's settings")
+    p_settings.add_argument(
+        "--download-patches",
+        choices=["on", "off"],
+        help=f"allow or forbid downloading {COLLECTION_NAME} (off until you turn it on)",
     )
     return parser
 
 
 _COMMANDS = {
+    "settings": _cmd_settings,
     "info": _cmd_info,
     "list": _cmd_list,
     "bake": _cmd_bake,

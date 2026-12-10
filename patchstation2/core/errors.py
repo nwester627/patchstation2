@@ -63,5 +63,9 @@ class PatchDbError(PatchStationError):
     """PCSX2's patch collection couldn't be downloaded or read."""
 
 
+class SettingsError(PatchStationError):
+    """The settings couldn't be saved."""
+
+
 class NoPatchesFound(SelectionError):
     """The patch collection has nothing for this game (or this version of it)."""

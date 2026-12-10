@@ -2,8 +2,9 @@
 
 The collection (github.com/PCSX2/pcsx2_patches) has no license, so it is never
 bundled with PatchStation2: each user's copy downloads it from GitHub on their
-own machine. The whole collection (about 2 MB, one zip) is downloaded rather
-than one file per game, so GitHub never learns which games someone has. It is
+own machine, and only after the user has turned that on. The whole collection
+(about 2 MB, one zip) is downloaded rather than one file per game, so GitHub
+never learns which games someone has. It is
 saved in the user's cache folder, refreshed at most once a week, and used
 offline after that.
 """
@@ -185,9 +186,29 @@ class PatchDatabase:
             raise PatchDbError(f"The downloaded copy of {COLLECTION_NAME} is damaged.") from None
 
     def ensure(
-        self, *, offline: bool = False, refresh: bool = False, progress: Progress | None = None
+        self,
+        *,
+        offline: bool = False,
+        refresh: bool = False,
+        allow_download: bool = False,
+        progress: Progress | None = None,
     ) -> list[str]:
-        """Make sure a usable copy is saved. Returns warnings to show the user."""
+        """Make sure a usable copy is saved. Returns warnings to show the user.
+
+        Nothing is downloaded unless the caller passes ``allow_download=True``, which
+        it does only after the user has said yes (or asked for an update directly).
+        """
+        if not offline and not allow_download:
+            if not self.available:
+                raise PatchDbError(
+                    f"Downloading {COLLECTION_NAME} is turned off, so there are no patches "
+                    "to look up. You can turn it on, or use your own .pnach file.",
+                    cli_hint=(
+                        "Turn it on with: patchstation2 settings --download-patches on "
+                        "(or use --pnach FILE)."
+                    ),
+                )
+            return []
         if offline:
             if not self.available:
                 raise PatchDbError(
@@ -222,7 +243,8 @@ class PatchDatabase:
                 self.zip_path.unlink(missing_ok=True)  # the next lookup downloads a fresh copy
                 raise PatchDbError(
                     f"The saved copy of {COLLECTION_NAME} was damaged, so it was removed. "
-                    "It will be downloaded again the next time you look up a game."
+                    "If downloading is turned on, it will be downloaded again the next time "
+                    "you look up a game."
                 ) from None
         return self._entries
 
