@@ -18,3 +18,5 @@ SLUS_*
 SCUS_*
 SLES_*
 SCES_*
+# temporary work folders left by an interrupted bake
+.patchstation2-*/

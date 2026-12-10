@@ -1,0 +1,47 @@
+"""Errors raised by the engine.
+
+Every message is written for the person using the app: it says what happened
+and, where possible, what to do next. No jargon in the first sentence.
+"""
+
+from __future__ import annotations
+
+
+class PatchStationError(Exception):
+    """Base class for every error the engine reports to the user."""
+
+
+class NotPS2Image(PatchStationError):
+    """The file isn't a readable PS2 disc image."""
+
+
+class UnsupportedImage(PatchStationError):
+    """The file is a disc image, but in a layout PatchStation2 can't change yet."""
+
+
+class PnachError(PatchStationError):
+    """A patch file couldn't be read."""
+
+
+class SelectionError(PatchStationError):
+    """The patches the user asked for don't exist or can't be built in."""
+
+
+class VersionMismatch(PatchStationError):
+    """The patch file was made for a different version of the game."""
+
+
+class ChdmanError(PatchStationError):
+    """chdman is missing or failed."""
+
+
+class InsufficientSpace(PatchStationError):
+    """Not enough free disk space for the job."""
+
+
+class OutputError(PatchStationError):
+    """The output file can't be written where the user asked."""
+
+
+class VerifyFailed(PatchStationError):
+    """The written disc didn't contain exactly what was planned."""
