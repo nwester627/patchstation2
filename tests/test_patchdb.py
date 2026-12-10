@@ -1,0 +1,200 @@
+import io
+import os
+import tempfile
+import unittest
+import zipfile
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from unittest import mock
+
+from patchstation2.cli import EXIT_OK, EXIT_REFUSED, main
+from patchstation2.core.errors import PatchDbError
+from patchstation2.core.patchdb import MAX_ENTRY, PatchDatabase, not_found_message
+from tests import synth
+from tests.test_engine import CRC, ELF, PNACH
+
+OTHER_CRC = 0x0BADC0DE
+
+
+def make_zip(path: Path, files: dict[str, str | bytes]) -> Path:
+    with zipfile.ZipFile(path, "w") as zf:
+        for name, content in files.items():
+            zf.writestr(name, content)
+    return path
+
+
+def collection(path: Path) -> Path:
+    return make_zip(path, {
+        f"SLUS-12345_{CRC:08X}.pnach": PNACH,
+        f"patches/{CRC:08X}.pnach": "[Extra]\npatch=1,EE,00100500,word,1\n",
+        f"SLUS-12345_{OTHER_CRC:08X}.pnach": "[Old]\npatch=1,EE,00100000,word,1\n",
+        "SLUS-99999_11111111.pnach": "[Unrelated]\npatch=1,EE,00100000,word,1\n",
+        "README.md": "not a patch",
+    })
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = datetime(2026, 12, 1, tzinfo=UTC)
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+class PatchDatabaseTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.zip = collection(self.dir / "patches.zip")
+        self.clock = Clock()
+        self.db = PatchDatabase(self.dir / "cache", self.zip.as_uri(), now=self.clock)
+
+    def test_downloads_when_missing_and_looks_up(self) -> None:
+        said: list[str] = []
+        self.assertEqual(self.db.ensure(progress=said.append), [])
+        self.assertTrue(said and "Downloading" in said[0])
+        self.assertEqual(len(self.db.entries()), 4)
+        found = self.db.lookup("SLUS-12345", CRC)
+        assert found.pnach is not None
+        self.assertEqual(found.files, [f"SLUS-12345_{CRC:08X}.pnach", f"{CRC:08X}.pnach"])
+        self.assertEqual(
+            [s.name for s in found.pnach.sections],
+            ["Widescreen 16:9", "No Interlacing", "60 FPS", "Half", "Extra"],
+        )
+        self.assertEqual(found.pnach.gametitle, "Synthetic Game")
+        self.assertEqual(found.pnach.crc, CRC)
+        self.assertEqual(found.other_crcs, [OTHER_CRC])
+
+    def test_other_versions_are_explained(self) -> None:
+        self.db.ensure()
+        found = self.db.lookup("SLUS-12345", 0x12345678)
+        self.assertIsNone(found.pnach)
+        message = not_found_message("SLUS-12345", 0x12345678, found)
+        self.assertIn(f"{OTHER_CRC:08X}", message)
+        self.assertIn(f"{CRC:08X}", message)
+        nothing = self.db.lookup("SLES-00000", 0x12345678)
+        self.assertIn("no patches", not_found_message("SLES-00000", 0x12345678, nothing))
+
+    def test_fresh_copy_is_not_downloaded_again(self) -> None:
+        self.db.ensure()
+        self.zip.unlink()  # a download now would fail
+        self.clock.now += timedelta(days=6)
+        self.assertEqual(self.db.ensure(), [])
+
+    def test_stale_copy_is_refreshed(self) -> None:
+        self.db.ensure()
+        make_zip(self.zip, {"SLES-11111_22222222.pnach": "[New]\npatch=1,EE,0,word,0\n"})
+        self.clock.now += timedelta(days=8)
+        self.assertTrue(self.db.is_stale())
+        self.assertEqual(self.db.ensure(), [])
+        self.assertEqual([e.file_name for e in self.db.entries()], ["SLES-11111_22222222.pnach"])
+        self.assertFalse(self.db.is_stale())
+
+    def test_failed_refresh_keeps_old_copy(self) -> None:
+        self.db.ensure()
+        self.zip.unlink()
+        warnings = self.db.ensure(refresh=True)
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("Using the copy saved", warnings[0])
+        self.assertIsNotNone(self.db.lookup("SLUS-12345", CRC).pnach)
+
+    def test_damaged_download_is_rejected(self) -> None:
+        self.db.ensure()
+        self.zip.write_bytes(b"this is not a zip file")
+        warnings = self.db.ensure(refresh=True)
+        self.assertIn("damaged", warnings[0])
+        self.assertEqual(len(self.db.entries()), 4)
+        self.assertEqual(list((self.dir / "cache").glob("*.part")), [])
+
+    def test_no_copy_and_no_connection(self) -> None:
+        self.zip.unlink()
+        with self.assertRaisesRegex(PatchDbError, "--pnach"):
+            self.db.ensure()
+
+    def test_offline(self) -> None:
+        with self.assertRaisesRegex(PatchDbError, "--offline"):
+            self.db.ensure(offline=True)
+        self.db.ensure()
+        self.zip.unlink()
+        self.clock.now += timedelta(days=30)
+        self.assertEqual(self.db.ensure(offline=True), [])
+
+    def test_oversized_entries_are_ignored(self) -> None:
+        make_zip(self.zip, {
+            "SLUS-12345_AAAAAAAA.pnach": "x" * (MAX_ENTRY + 1),
+            "SLUS-12345_BBBBBBBB.pnach": "[Ok]\n",
+            "SLUS-12345_CCCCCCC.pnach": "[Seven digits]\n",  # leading zero dropped
+        })
+        self.db.ensure()
+        entries = {e.file_name: e.crc for e in self.db.entries()}
+        self.assertEqual(entries, {
+            "SLUS-12345_BBBBBBBB.pnach": 0xBBBBBBBB,
+            "SLUS-12345_CCCCCCC.pnach": 0x0CCCCCCC,
+        })
+
+    def test_only_https(self) -> None:
+        with self.assertRaises(PatchDbError):
+            PatchDatabase(self.dir, "http://example.invalid/patches.zip")
+
+
+class CollectionCliTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.iso = synth.write(self.dir / "Game.iso", synth.make_game_iso(ELF))
+        self.zip = collection(self.dir / "patches.zip")
+        env = mock.patch.dict(os.environ, {
+            "PATCHSTATION2_CACHE": str(self.dir / "cache"),
+            "PATCHSTATION2_PATCHES_URL": self.zip.as_uri(),
+        })
+        env.start()
+        self.addCleanup(env.stop)
+
+    def run_cli(self, *args: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = main(list(args))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_info_stays_offline(self) -> None:
+        code, out, _ = self.run_cli("info", str(self.iso))
+        self.assertEqual(code, EXIT_OK)
+        self.assertIn("look them up", out)
+        self.assertFalse((self.dir / "cache").exists())
+
+    def test_list_and_bake_from_collection(self) -> None:
+        code, out, err = self.run_cli("list", str(self.iso))
+        self.assertEqual(code, EXIT_OK, err)
+        self.assertIn("Downloading", err)
+        self.assertIn("Game:           Synthetic Game", out)
+        self.assertIn("PCSX2's patch collection", out)
+        self.assertIn("Extra", out)
+        code, out, _ = self.run_cli("info", str(self.iso))
+        self.assertIn("Patches:        5 in PCSX2's patch collection", out)
+        code, out, err = self.run_cli("bake", str(self.iso), "--all", "--offline", "-q")
+        self.assertEqual(code, EXIT_OK, err)
+        self.assertIn("Widescreen 16:9: 2 change(s)", out)
+        self.assertIn("Extra: 1 change(s)", out)
+        self.assertTrue((self.dir / "Game (patched).iso").exists())
+
+    def test_game_not_in_collection(self) -> None:
+        other = synth.write(self.dir / "Other.iso", synth.make_game_iso(synth.make_elf(b"other")))
+        code, _, err = self.run_cli("bake", str(other), "--patch", "Widescreen 16:9", "-q")
+        self.assertEqual(code, EXIT_REFUSED)
+        self.assertIn("other versions of SLUS-12345", err)
+
+    def test_update_patches_command(self) -> None:
+        code, out, _ = self.run_cli("update-patches", "-q")
+        self.assertEqual(code, EXIT_OK)
+        self.assertIn("4 patch files", out)
+
+    def test_patch_and_all_are_exclusive(self) -> None:
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            main(["bake", str(self.iso), "--patch", "X", "--all"])
+
+
+if __name__ == "__main__":
+    unittest.main()

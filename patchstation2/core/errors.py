@@ -45,3 +45,11 @@ class OutputError(PatchStationError):
 
 class VerifyFailed(PatchStationError):
     """The written disc didn't contain exactly what was planned."""
+
+
+class PatchDbError(PatchStationError):
+    """PCSX2's patch collection couldn't be downloaded or read."""
+
+
+class NoPatchesFound(SelectionError):
+    """The patch collection has nothing for this game (or this version of it)."""

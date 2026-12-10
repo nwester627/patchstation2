@@ -1,4 +1,4 @@
-"""Command-line interface: ``patchstation2 info|list|bake``."""
+"""Command-line interface: ``patchstation2 info|list|bake|update-patches``."""
 
 from __future__ import annotations
 
@@ -13,14 +13,22 @@ from .core.engine import (
     BakeOptions,
     GameInfo,
     Plan,
+    PnachSource,
     Progress,
     analyze,
     bake,
     human_size,
     inspect,
 )
-from .core.errors import PatchStationError, SelectionError, VersionMismatch
-from .core.pnach import load_pnach
+from .core.errors import (
+    NoPatchesFound,
+    PatchDbError,
+    PatchStationError,
+    SelectionError,
+    VersionMismatch,
+)
+from .core.patchdb import COLLECTION_NAME, PatchDatabase, not_found_message
+from .core.pnach import PnachFile, load_pnach
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -101,42 +109,80 @@ def _print_plan(plan: Plan, show_changes: bool) -> None:
         _print(f"Warning: {warning}")
 
 
+def _warn(message: str) -> None:
+    print(f"Warning: {message}", file=sys.stderr, flush=True)
+
+
+def _pnach_source(args: argparse.Namespace) -> PnachSource:
+    """The user's own .pnach file, or a lookup in PCSX2's patch collection."""
+    if args.pnach:
+        return load_pnach(args.pnach)
+    db = PatchDatabase()
+    for warning in db.ensure(
+        offline=args.offline, refresh=args.update_patches, progress=_progress(args)
+    ):
+        _warn(warning)
+
+    def from_collection(info: GameInfo) -> PnachFile:
+        found = db.lookup(info.serial, info.crc)
+        if found.pnach is None:
+            raise NoPatchesFound(not_found_message(info.serial, info.crc, found))
+        return found.pnach
+
+    return from_collection
+
+
+def _print_source(pnach: PnachFile) -> None:
+    if pnach.gametitle:
+        _print(f"Game:           {pnach.gametitle}")
+    _print(f"Patches from:   {pnach.source_name}")
+    if pnach.source_name and pnach.source_name.startswith(COLLECTION_NAME):
+        _print("                Made by the PCSX2 community; each patch's author is shown with it.")
+
+
 def _cmd_info(args: argparse.Namespace) -> int:
     info = inspect(args.game, chdman=args.chdman, temp_dir=args.temp_dir, progress=_progress(args))
     _print_info(info)
+    db = PatchDatabase()
+    if not db.available:  # info never goes online
+        _print("Patches:        run 'patchstation2 list' on this game to look them up")
+        return EXIT_OK
+    try:
+        found = db.lookup(info.serial, info.crc)
+    except PatchDbError:
+        return EXIT_OK
+    if found.pnach is None:
+        _print(f"Patches:        none in {COLLECTION_NAME} ({db.describe_age()})")
+    else:
+        if found.pnach.gametitle:
+            _print(f"Game:           {found.pnach.gametitle}")
+        count = len(found.pnach.sections)
+        _print(f"Patches:        {count} in {COLLECTION_NAME} ({db.describe_age()})")
     return EXIT_OK
 
 
 def _cmd_list(args: argparse.Namespace) -> int:
-    pnach = load_pnach(args.pnach)
     result = analyze(
-        args.game, pnach, chdman=args.chdman, temp_dir=args.temp_dir, progress=_progress(args)
+        args.game,
+        _pnach_source(args),
+        chdman=args.chdman,
+        temp_dir=args.temp_dir,
+        progress=_progress(args),
     )
     _print_info(result.info)
+    _print_source(result.pnach)
     _print()
     if result.version_problem:
         _print(f"Warning: {result.version_problem}")
         _print()
-    _print(f"Patches in {Path(args.pnach).name}:")
     for report in result.reports:
         _print_report(report, args.verbose)
-    for warning in pnach.warnings:
+    for warning in result.pnach.warnings:
         _print(f"Warning: {warning}")
     return EXIT_OK
 
 
 def _cmd_bake(args: argparse.Namespace) -> int:
-    pnach = load_pnach(args.pnach)
-    names: list[str] = list(args.patch or [])
-    if args.all:
-        analysis = analyze(
-            args.game, pnach, chdman=args.chdman, temp_dir=args.temp_dir, progress=_progress(args)
-        )
-        allowed = {Verdict.BUILT_IN, Verdict.PARTIAL} if args.allow_partial else {Verdict.BUILT_IN}
-        names += [r.name for r in analysis.reports if r.verdict in allowed and r.name not in names]
-        if not names:
-            _print("None of the patches in this file can be built into the disc.")
-            return EXIT_REFUSED
     options = BakeOptions(
         output=Path(args.output) if args.output else None,
         replace=args.replace,
@@ -146,8 +192,10 @@ def _cmd_bake(args: argparse.Namespace) -> int:
         chdman=args.chdman,
         temp_dir=Path(args.temp_dir) if args.temp_dir else None,
     )
-    result = bake(args.game, pnach, names, options, progress=_progress(args))
+    names = None if args.all else list(args.patch)
+    result = bake(args.game, _pnach_source(args), names, options, progress=_progress(args))
     plan = result.plan
+    _print_source(plan.pnach)
     _print_plan(plan, show_changes=args.dry_run or args.verbose)
     if plan.already_applied:
         _print("These patches are already built into this disc. Nothing was written.")
@@ -160,6 +208,14 @@ def _cmd_bake(args: argparse.Namespace) -> int:
     if result.backup:
         _print(f"Original kept as: {result.backup}")
     _print(f"Saved: {result.output}")
+    return EXIT_OK
+
+
+def _cmd_update_patches(args: argparse.Namespace) -> int:
+    db = PatchDatabase()
+    db.update(progress=_progress(args))
+    _print(f"{COLLECTION_NAME}: {len(db.entries())} patch files, {db.describe_age()}.")
+    _print(f"Saved in: {db.cache_dir}")
     return EXIT_OK
 
 
@@ -183,32 +239,48 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
-    common = argparse.ArgumentParser(add_help=False)
+    quiet = argparse.ArgumentParser(add_help=False)
+    quiet.add_argument("-q", "--quiet", action="store_true", help="don't show progress messages")
+
+    common = argparse.ArgumentParser(add_help=False, parents=[quiet])
     common.add_argument("game", help="the game: .iso, .bin, .cue or .chd")
     common.add_argument("--chdman", metavar="PATH", help="chdman program to use for .chd files")
     common.add_argument(
         "--temp-dir", metavar="FOLDER", help="folder for unpacking .chd files (default: beside it)"
     )
-    common.add_argument("-q", "--quiet", action="store_true", help="don't show progress messages")
+
+    patches = argparse.ArgumentParser(add_help=False)
+    patches.add_argument(
+        "--pnach",
+        metavar="FILE",
+        help=f"use this .pnach file instead of looking the game up in {COLLECTION_NAME}",
+    )
+    patches.add_argument(
+        "--offline", action="store_true", help="only use the saved copy of the patch collection"
+    )
+    patches.add_argument(
+        "--update-patches",
+        action="store_true",
+        help="download the patch collection again first, even if the saved copy is recent",
+    )
 
     sub.add_parser("info", parents=[common], help="show a game's serial and ID code")
 
     p_list = sub.add_parser(
-        "list", parents=[common], help="show the patches in a .pnach file and which can be built in"
+        "list",
+        parents=[common, patches],
+        help="show the patches for a game and which can be built in",
     )
-    p_list.add_argument("--pnach", required=True, metavar="FILE", help="the .pnach patch file")
     p_list.add_argument("-v", "--verbose", action="store_true", help="show every patch line")
 
     p_bake = sub.add_parser(
-        "bake", parents=[common], help="build patches into a copy of the game"
+        "bake", parents=[common, patches], help="build patches into a copy of the game"
     )
-    p_bake.add_argument("--pnach", required=True, metavar="FILE", help="the .pnach patch file")
-    p_bake.add_argument(
+    which = p_bake.add_mutually_exclusive_group(required=True)
+    which.add_argument(
         "--patch", action="append", metavar="NAME", help="patch to build in (repeat for more)"
     )
-    p_bake.add_argument(
-        "--all", action="store_true", help="every patch that can be fully built in"
-    )
+    which.add_argument("--all", action="store_true", help="every patch that can be fully built in")
     where = p_bake.add_mutually_exclusive_group()
     where.add_argument(
         "-o", "--output", metavar="FILE", help='where to save (default: "<game> (patched).<ext>")'
@@ -232,17 +304,26 @@ def build_parser() -> argparse.ArgumentParser:
         help="apply a patch made for a different ID code (experts only)",
     )
     p_bake.add_argument("-v", "--verbose", action="store_true", help="show every change")
+
+    sub.add_parser(
+        "update-patches",
+        parents=[quiet],
+        help=f"download the latest {COLLECTION_NAME} from GitHub",
+    )
     return parser
 
 
-_COMMANDS = {"info": _cmd_info, "list": _cmd_list, "bake": _cmd_bake}
+_COMMANDS = {
+    "info": _cmd_info,
+    "list": _cmd_list,
+    "bake": _cmd_bake,
+    "update-patches": _cmd_update_patches,
+}
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.command == "bake" and not args.patch and not args.all:
-        parser.error("choose patches with --patch NAME (repeatable) or --all")
     try:
         return _COMMANDS[args.command](args)
     except (SelectionError, VersionMismatch) as exc:
