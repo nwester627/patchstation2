@@ -36,6 +36,9 @@ version = { attr = "patchstation2.__version__" }
 [tool.setuptools.packages.find]
 include = ["patchstation2*"]
 
+[tool.setuptools.package-data]
+"patchstation2.gui" = ["icons/*.png"]
+
 [tool.ruff]
 line-length = 100
 target-version = "py311"
