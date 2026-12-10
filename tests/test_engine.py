@@ -12,7 +12,7 @@ from patchstation2.cli import EXIT_OK, EXIT_REFUSED, main
 from patchstation2.core.classify import Verdict
 from patchstation2.core.crc import elf_crc
 from patchstation2.core.disc import read_boot_info
-from patchstation2.core.engine import BakeOptions, analyze, bake, inspect
+from patchstation2.core.engine import BakeOptions, GameSession, analyze, bake, inspect
 from patchstation2.core.errors import ChdmanError, OutputError, SelectionError, VersionMismatch
 from patchstation2.core.iso9660 import Iso9660
 from patchstation2.core.pnach import load_pnach, parse_pnach
@@ -180,6 +180,20 @@ class EngineTests(unittest.TestCase):
                 self.check_patched(extracted)
                 leftovers = [p.name for p in self.dir.iterdir() if p.name.startswith(".")]
                 self.assertEqual(leftovers, [])
+
+    def test_session_unpacks_a_chd_once(self) -> None:
+        chd = self.dir / "Game.chd"
+        write_fake_chd(chd, synth.make_game_iso(ELF), b"DVD ")
+        said: list[str] = []
+        with GameSession(chd, chdman=FAKE_CHDMAN, progress=said.append) as session:
+            reports = session.analyze(self.pnach).reports
+            self.assertEqual(len(reports), 4)
+            result = session.bake(self.pnach, ["Widescreen 16:9"])
+            self.assertTrue(result.written)
+            with self.assertRaises(RuntimeError):  # the unpacked copy was changed
+                session.bake(self.pnach, ["No Interlacing"])
+        self.assertEqual(sum("Unpacking" in m for m in said), 1)
+        self.assertEqual([p.name for p in self.dir.iterdir() if p.name.startswith(".")], [])
 
     def test_missing_chdman(self) -> None:
         chd = self.dir / "Game.chd"
