@@ -20,7 +20,7 @@
 | **Automatic patch lookup** | Finds matching patches in PCSX2's public patch database by serial + CRC, downloaded on the user's machine. Offline: drop in your own `.pnach` |
 | **Checklist of patches** | Each patch section ("Widescreen 16:9", "60 FPS", "No Interlacing") as a checkbox with its author and description |
 | **Compatibility verdict per patch** | âœ… *Can be built in* / âš ï¸ *Partly* / âŒ *Only works while the game runs* (conditional codes, writes outside the main program, data rewritten at runtime). Plain-language reason shown, e.g. "This code changes a value the game sets while running, so it can't be stored on the disc." |
-| **ID code kept (CRC-preserving)** | Patched disc keeps its original CRC, so emulators, patch DBs, RetroAchievements and cover databases still recognize it. Shown as a green "ID code unchanged âœ“" |
+| **ID code kept (CRC-preserving)** | Patched disc keeps its original CRC, so emulators, patch DBs and cover databases still recognize it (RetroAchievements hashes the whole program, so it does not). Shown as a green "ID code unchanged âœ“" |
 | **Safe by default** | Never touches the original: writes `Game (patched).chd` next to it unless the user chooses "replace and keep backup" |
 | **Wrong-version guard** | Refuses to apply a patch made for a different version/CRC (the GTA v1.03 vs v3.00 problem), with an override for experts |
 | **Preview / dry run** | "Show changes" lists each address, old value, new value |

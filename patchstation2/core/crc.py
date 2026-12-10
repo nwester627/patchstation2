@@ -1,8 +1,9 @@
 """The PS2 "ID code" (CRC) and how to keep it unchanged after patching.
 
 PCSX2 identifies a game by XOR-ing every 32-bit little-endian word of its main
-program (ELF) file. Emulators, patch collections, RetroAchievements and cover
-databases key on this value.
+program (ELF) file. Emulators, patch collections and cover databases key on
+this value. (RetroAchievements doesn't: it hashes the program's full contents,
+so a patched disc gets a new RetroAchievements hash.)
 
 XOR is its own inverse, so after changing some bytes we can restore the
 original value by writing one "compensation word" (old CRC XOR new CRC) into a
