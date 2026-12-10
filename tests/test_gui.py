@@ -3,6 +3,7 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")  # never show a real window
 
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -13,8 +14,9 @@ try:
 except ImportError:  # pragma: no cover - the GUI is an optional extra
     raise unittest.SkipTest("PySide6 isn't installed") from None
 
+from patchstation2.core.cancel import STOPPED, CancelToken
 from patchstation2.core.crc import elf_crc
-from patchstation2.core.engine import Plan
+from patchstation2.core.engine import GameSession, Plan
 from patchstation2.core.patchdb import COLLECTION_NAME
 from patchstation2.gui.main_window import MainWindow
 from tests import synth
@@ -59,13 +61,15 @@ class GuiTests(unittest.TestCase):
         self.window = MainWindow()
         self.addCleanup(self.window.close)
         self.informed: list[tuple[str, str]] = []
-        self.warned: list[tuple[str, str]] = []
+        self.warned: list[tuple[str, str, str | None]] = []
         self.confirmed: list[tuple[str, str, str]] = []
         self.confirm_answer = True
         self.plans: list[Plan] = []
         w = self.window
         w.inform = lambda title, text: self.informed.append((title, text))  # type: ignore[method-assign]
-        w.warn = lambda title, text: self.warned.append((title, text))  # type: ignore[method-assign]
+        w.warn = lambda title, text, details=None: self.warned.append(  # type: ignore[method-assign]
+            (title, text, details)
+        )
         w.show_changes = self.plans.append  # type: ignore[method-assign]
         w.confirm = self._confirm  # type: ignore[method-assign]
 
@@ -241,12 +245,84 @@ class GuiTests(unittest.TestCase):
         settle(w)
         self.assertEqual(w.serial_label.text(), "SLUS-12345")
 
-    def test_closing_while_busy_is_refused(self) -> None:
+    def test_closing_while_busy_asks_through_confirm(self) -> None:
         self.open()
-        self.window._busy = True
-        self.assertFalse(self.window.close())
-        self.assertEqual(self.informed[-1][1], "Please wait until the current step finishes.")
-        self.window._busy = False
+        w = self.window
+        token = CancelToken()
+        w._busy = True
+        w._cancel = token
+        self.confirm_answer = False
+        self.assertFalse(w.close())
+        self.assertEqual(self.confirmed[-1][0], "Stop and close?")
+        self.assertEqual(self.confirmed[-1][2], "Stop and close")
+        self.assertFalse(token.cancelled)
+        self.confirm_answer = True
+        self.assertFalse(w.close())
+        self.assertTrue(token.cancelled)
+        self.assertTrue(w._closing)
+        w._busy = False
+        w._closing = False
+        w._cancel = None
+
+    def test_stop_during_a_bake_returns_to_normal(self) -> None:
+        self.open()
+        w = self.window
+        self.tick(WIDESCREEN)
+        reached, release = threading.Event(), threading.Event()
+        real_bake = GameSession.bake
+
+        def slow_bake(session: GameSession, *args: object, **kwargs: object) -> object:
+            reached.set()
+            release.wait(10)
+            return real_bake(session, *args, **kwargs)  # type: ignore[arg-type]
+
+        with mock.patch.object(GameSession, "bake", slow_bake):
+            self.assertTrue(w.stop_button.isHidden())
+            w.bake_button.click()
+            for _ in range(200):
+                QApplication.processEvents()
+                if reached.wait(0.05):
+                    break
+            self.assertFalse(w.stop_button.isHidden())
+            self.assertTrue(w.stop_button.isEnabled())
+            w.stop_button.click()
+            self.assertEqual(w.statusBar().currentMessage(), "Stopping...")
+            release.set()
+            settle(w)
+        self.assertEqual(w.statusBar().currentMessage(), STOPPED)
+        self.assertTrue(w.stop_button.isHidden())
+        self.assertEqual(self.warned, [])
+        self.assertEqual(self.informed, [])
+        self.assertFalse((self.dir / "Game (patched).iso").exists())
+        self.assertTrue(w.bake_button.isEnabled())
+        self.assertEqual(w.stack.currentIndex(), 1)
+
+    def test_percent_messages_make_the_progress_bar_determinate(self) -> None:
+        bar = self.window.progress_bar
+        self.window._on_progress("Copying the game... 45%")
+        self.assertEqual((bar.minimum(), bar.maximum(), bar.value()), (0, 100, 45))
+        self.window._on_progress("Checking the result...")
+        self.assertEqual((bar.minimum(), bar.maximum()), (0, 0))
+
+    def test_errors_pass_details_to_warn(self) -> None:
+        bad = self.dir / "Bad.iso"
+        bad.write_bytes(b"this is not a game")
+        self.open(bad)
+        self.assertEqual(len(self.warned), 1)
+        details = self.warned[0][2]
+        assert details is not None
+        self.assertTrue(details.startswith("PatchStation2 "))
+        self.assertEqual(self.window.stack.currentIndex(), 0)
+
+    def test_runtime_only_rows_line_up_with_the_checkboxes(self) -> None:
+        self.open()
+        tree = self.window.tree
+        for i in range(tree.topLevelItemCount()):
+            item = tree.topLevelItem(i)
+            assert item is not None
+            if item.text(1).startswith("✗"):
+                self.assertFalse(item.flags() & item.flags().ItemIsUserCheckable)
+                self.assertGreater(item.icon(0).actualSize(tree.iconSize()).width(), 0)
 
 
 if __name__ == "__main__":
